@@ -15,27 +15,19 @@ import type { GraphVerificationInputBoundary } from './graphVerificationInputBou
 import type { GraphVerificationInputData } from './graphVerificationInputData.js';
 import type { GraphVerificationOutputBoundary } from './graphVerificationOutputBoundary.js';
 import { GraphVerificationOutputData } from './graphVerificationOutputData.js';
+import {
+  FEATURES_DIRECTORY,
+  INTERNAL_DIRECTORIES,
+  SourceFileDiscovery,
+} from './source-file-discovery.js';
 
 export class GraphVerificationInteractor
   implements GraphVerificationInputBoundary
 {
-  private readonly internalDirectories = ['use_case', 'interface_adapter'];
-  private readonly featuresDirectory = 'features';
-  // Both singular and plural spellings are listed because projects differ
-  // (e.g. `view` vs `views`, `entity` vs `entities`). A directory that does
-  // not exist simply contributes no files.
-  private readonly externalDirectories = [
-    'entity',
-    'entities',
-    'view',
-    'views',
-    'data_access',
-    'database',
-  ];
-
   // Paths are defined as <File Name, File Path>
   private readonly internalFilePaths = new Map<string, string>();
   private readonly externalFilePaths = new Map<string, string>();
+  private readonly sourceFileDiscovery: SourceFileDiscovery;
 
   // The node of files <File Name, Node>
   private readonly externalNodes: Record<string, CleanNode> = {};
@@ -53,6 +45,7 @@ export class GraphVerificationInteractor
     outputData: GraphVerificationOutputData = new GraphVerificationOutputData()
   ) {
     this.outputData = outputData;
+    this.sourceFileDiscovery = new SourceFileDiscovery(fileAccess);
   }
 
   async execute(inputData: GraphVerificationInputData): Promise<void> {
@@ -79,27 +72,12 @@ export class GraphVerificationInteractor
    * values being their respective file paths.
    */
   private async buildFilePaths(): Promise<void> {
-    // Must now account for packaging by module -- if features exists, packaging by module
-    const currPath = process.cwd();
-    if (await this.fileAccess.bfsFindDir(currPath, this.featuresDirectory)) {
-      await Promise.all([
-        this.fileAccess.getFilePaths(
-          this.featuresDirectory,
-          this.internalFilePaths
-        ),
-        ...this.externalDirectories.map((dir) =>
-          this.fileAccess.getFilePaths(dir, this.externalFilePaths)
-        ),
-      ]);
-    } else {
-      await Promise.all([
-        ...this.internalDirectories.map((dir) =>
-          this.fileAccess.getFilePaths(dir, this.internalFilePaths)
-        ),
-        ...this.externalDirectories.map((dir) =>
-          this.fileAccess.getFilePaths(dir, this.externalFilePaths)
-        ),
-      ]);
+    const discoveredFiles = await this.sourceFileDiscovery.discover();
+    for (const [fileName, filePath] of discoveredFiles.internalFilePaths) {
+      this.internalFilePaths.set(fileName, filePath);
+    }
+    for (const [fileName, filePath] of discoveredFiles.externalFilePaths) {
+      this.externalFilePaths.set(fileName, filePath);
     }
   }
 
@@ -819,10 +797,10 @@ export class GraphVerificationInteractor
         : fromProject;
     const allFolders = projectPath.split(/[\\/]/).slice(0, -1);
     const folders = allFolders.slice(allFolders.indexOf('src') + 1);
-    const featuresIndex = folders.indexOf(this.featuresDirectory);
+    const featuresIndex = folders.indexOf(FEATURES_DIRECTORY);
     if (featuresIndex !== -1) return folders[featuresIndex + 2];
     const layerFolderIndex = folders.findIndex((folder) =>
-      this.internalDirectories.includes(folder)
+      INTERNAL_DIRECTORIES.includes(folder)
     );
     return layerFolderIndex === -1 ? undefined : folders[layerFolderIndex + 1];
   }

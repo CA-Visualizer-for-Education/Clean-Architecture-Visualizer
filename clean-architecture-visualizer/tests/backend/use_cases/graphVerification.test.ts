@@ -17,6 +17,7 @@ import type { CleanNode } from '../../../src/types/cleanNode.js';
 import type { Relationship } from '../../../src/types/relationship.js';
 import { GraphVerificationInteractor } from '../../../src/use_case/graphVerification/graphVerificationInteractor.js';
 import { GraphVerificationOutputData } from '../../../src/use_case/graphVerification/graphVerificationOutputData.js';
+import { SourceFileDiscovery } from '../../../src/use_case/graphVerification/source-file-discovery.js';
 
 const genericFileAccess = new FileAccess();
 const genericNeighbourAccess = new CleanArchAccess();
@@ -643,13 +644,14 @@ describe('UseCaseGraph edge type storage', () => {
   });
 });
 
+/** Adds test paths to a map keyed by each file's basename. */
 function buildFiles(files: string[], paths: Map<string, string>): void {
   for (const file of files) {
     paths.set(file.split('/').at(-1) as string, file);
   }
 }
 
-describe('Ensures buildFilePaths returns all files in correct maps.', () => {
+describe('SourceFileDiscovery collects internal and external file paths.', () => {
   let mockFileAccess: jest.Mocked<FileAccessInterface>;
   beforeEach(() => {
     mockFileAccess = {
@@ -661,6 +663,7 @@ describe('Ensures buildFilePaths returns all files in correct maps.', () => {
       getFilePaths: jest.fn<any>(),
     } as any;
   });
+  // Module packaging treats the features directory as the internal source root.
   it('Collects all files when packaged by module.', async () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce('root/src/features');
     mockFileAccess.getFilePaths
@@ -698,17 +701,14 @@ describe('Ensures buildFilePaths returns all files in correct maps.', () => {
       'root/src/data_access/data_access.java'
     );
 
-    const interactor = new GraphVerificationInteractor(
-      mockFileAccess,
-      genericNeighbourAccess,
-      genericDbAccess,
-      presenter
-    );
-    await (interactor as any).buildFilePaths();
-    expect((interactor as any).internalFilePaths).toEqual(expectedInternalMap);
-    expect((interactor as any).externalFilePaths).toEqual(expectedExternalMap);
+    const discoveredFiles = await new SourceFileDiscovery(
+      mockFileAccess
+    ).discover();
+    expect(discoveredFiles.internalFilePaths).toEqual(expectedInternalMap);
+    expect(discoveredFiles.externalFilePaths).toEqual(expectedExternalMap);
   });
 
+  // Layer packaging gathers internal files from use_case and interface_adapter.
   it('Collects all files when packaged by layer.', async () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce(null);
     mockFileAccess.getFilePaths
@@ -784,15 +784,11 @@ describe('Ensures buildFilePaths returns all files in correct maps.', () => {
     expectedExternalMap.set('database.java', 'root/src/database.java');
     expectedExternalMap.set('view.java', 'root/src/views/view.java');
 
-    const interactor = new GraphVerificationInteractor(
-      mockFileAccess,
-      genericNeighbourAccess,
-      genericDbAccess,
-      presenter
-    );
-    await (interactor as any).buildFilePaths();
-    expect((interactor as any).internalFilePaths).toEqual(expectedInternalMap);
-    expect((interactor as any).externalFilePaths).toEqual(expectedExternalMap);
+    const discoveredFiles = await new SourceFileDiscovery(
+      mockFileAccess
+    ).discover();
+    expect(discoveredFiles.internalFilePaths).toEqual(expectedInternalMap);
+    expect(discoveredFiles.externalFilePaths).toEqual(expectedExternalMap);
   });
 });
 
