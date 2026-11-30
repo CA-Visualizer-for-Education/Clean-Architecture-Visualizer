@@ -5,6 +5,12 @@ on:
     # auto trigger when a new cave version is released
     tags: ['v*']
   workflow_dispatch:
+  # run on PRs that change what cave verify checks, so a broken gate shows up before merge
+  pull_request:
+    paths:
+      - 'clean-architecture-visualizer/src/**'
+      - 'clean-architecture-visualizer/package*.json'
+      - '.github/workflows/release-gate.yml'
 
 jobs:
   verify-samples:
