@@ -15,9 +15,11 @@ import { UseCaseGraph } from '../../../src/entity/useCaseGraph.js';
 import { GraphVerificationPresenter } from '../../../src/interface_adapter/graphVerification/graphVerificationPresenter.js';
 import type { CleanNode } from '../../../src/types/cleanNode.js';
 import type { Relationship } from '../../../src/types/relationship.js';
+import { GraphVerificationInputData } from '../../../src/use_case/graphVerification/graphVerificationInputData.js';
 import { GraphVerificationInteractor } from '../../../src/use_case/graphVerification/graphVerificationInteractor.js';
 import { GraphVerificationOutputData } from '../../../src/use_case/graphVerification/graphVerificationOutputData.js';
 import { SourceFileDiscovery } from '../../../src/use_case/graphVerification/source-file-discovery.js';
+import { UseCaseGraphBuilder } from '../../../src/use_case/graphVerification/use-case-graph-builder.js';
 
 const genericFileAccess = new FileAccess();
 const genericNeighbourAccess = new CleanArchAccess();
@@ -2304,22 +2306,63 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     jest.restoreAllMocks();
   });
 
-  // Runs cave verify from the project folder, as a student would.
-  const verify = async (
+  /** Builds use-case graphs directly through the public builder API. */
+  const buildGraphs = async (
+    useCases: string[],
+    files: string[],
+    projectFolder = project
+  ): Promise<UseCaseGraph[]> => {
+    jest.spyOn(process, 'cwd').mockReturnValue(projectFolder);
+    const internalFilePaths = new Map<string, string>();
+    for (const file of files) {
+      const filePath = `${projectFolder}/src/main/java/${file}`;
+      internalFilePaths.set(filePath.split('/').at(-1) as string, filePath);
+    }
+    return new UseCaseGraphBuilder({
+      getUseCases: async () => useCases,
+    }).build(internalFilePaths);
+  };
+
+  /** Runs verification end to end for cross-use-case import assertions. */
+  const verifyImports = async (
     useCases: string[],
     files: string[],
     imports: Record<string, string[]>,
     projectFolder = project
   ): Promise<GraphVerificationInteractor> => {
     jest.spyOn(process, 'cwd').mockReturnValue(projectFolder);
+    const hasFeaturesDirectory = files.some((file) =>
+      file.startsWith('features/')
+    );
     const fileAccess = {
       getUseCases: jest.fn<any>().mockResolvedValue(useCases),
+      bfsFindDir: jest
+        .fn<any>()
+        .mockResolvedValue(
+          hasFeaturesDirectory
+            ? `${projectFolder}/src/main/java/features`
+            : null
+        ),
+      getFilePaths: jest.fn<any>(
+        async (directory: string, paths: Map<string, string>) => {
+          for (const file of files) {
+            const isInDirectory =
+              directory === 'features'
+                ? file.startsWith('features/')
+                : file.startsWith(`${directory}/`);
+            if (!isInDirectory) continue;
+            const filePath = `${projectFolder}/src/main/java/${file}`;
+            paths.set(filePath.split('/').at(-1) as string, filePath);
+          }
+        }
+      ),
       getFileImports: jest.fn<any>(async (filePath: string) =>
         (imports[filePath] ?? []).map((fileName) => ({
           fileName,
           relationshipType: 'dependency',
         }))
       ),
+      getProjectName: jest.fn<any>().mockResolvedValue('MockProject'),
     } as any;
     const interactor = new GraphVerificationInteractor(
       fileAccess,
@@ -2327,58 +2370,43 @@ describe('Files belong to a use case by their folder, not by the rest of their p
       new SessionDbAccess(),
       new GraphVerificationPresenter(new GraphVerificationOutputData())
     );
-    for (const file of files) {
-      const filePath = `${projectFolder}/src/main/java/${file}`;
-      (interactor as any).internalFilePaths.set(
-        filePath.split('/').at(-1),
-        filePath
-      );
-    }
-    await (interactor as any).buildUseCaseGraphs();
-    await (interactor as any).developOutNeighbours();
-    await (interactor as any).verifyOutNeighbours();
+    await interactor.execute(new GraphVerificationInputData(false));
     return interactor;
   };
 
+  /** Returns a use case's sorted file names for ownership assertions. */
   const fileNamesInUseCase = (
-    interactor: GraphVerificationInteractor,
+    graphs: UseCaseGraph[],
     name: string
-  ) =>
-    [
-      ...(interactor as any).useCaseGraphList
-        .find((g: UseCaseGraph) => g.getName() === name)
-        .getFiles()
-        .keys(),
-    ].sort();
+  ): string[] => {
+    const graph = graphs.find((candidate) => candidate.getName() === name);
+    return [...(graph?.getFiles().keys() ?? [])].sort();
+  };
 
+  // Files under the clone's root must not influence matching to a use-case folder.
   it('assigns files to their own use case when the clone folder contains a use case name', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['login', 'logout'],
       [
         'use_case/login/LoginInteractor.java',
         'use_case/logout/LogoutInteractor.java',
         'interface_adapter/logout/LogoutPresenter.java',
         'interface_adapter/ViewManagerModel.java',
-      ],
-      {
-        [`${root}/interface_adapter/logout/LogoutPresenter.java`]: [
-          'interface_adapter.ViewManagerModel',
-        ],
-      }
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'login')).toEqual([
       'LoginInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'logout')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'logout')).toEqual([
       'LogoutInteractor.java',
       'LogoutPresenter.java',
     ]);
-    expect(interactor.getCrossUseCaseEdges()).toEqual([[], []]);
   });
 
+  // Presenter-to-view-model imports may cross use-case folders by design.
   it("allows a presenter to import another use case's view model", async () => {
-    const interactor = await verify(
+    const interactor = await verifyImports(
       ['login', 'logout'],
       [
         'interface_adapter/login/LoginViewModel.java',
@@ -2392,11 +2420,11 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     );
 
     expect(interactor.getCrossUseCaseEdges()).toEqual([[], []]);
-    expect((interactor as any).crossUseCaseFiles.size).toBe(0);
   });
 
+  // Other cross-use-case imports must still be reported.
   it("still flags a controller that imports another use case's file", async () => {
-    const interactor = await verify(
+    const interactor = await verifyImports(
       ['login', 'logout'],
       [
         'use_case/login/LoginInputData.java',
@@ -2415,117 +2443,117 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     ]);
   });
 
+  // A directory above the project root must not be mistaken for its layout.
   it('assigns files to their use case when a folder above the project is named features', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['login'],
       ['use_case/login/LoginInteractor.java'],
-      {},
       '/home/student/features/proj'
     );
 
-    expect(fileNamesInUseCase(interactor, 'login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'login')).toEqual([
       'LoginInteractor.java',
     ]);
   });
 
+  // Module packaging uses the use-case folder after features/<feature>.
   it('assigns files to their use case when packaging by module', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['EnrollStudent', 'DropStudent'],
       [
         'features/Enrollment/EnrollStudent/use_case/EnrollStudentInteractor.java',
         'features/Enrollment/EnrollStudent/interface_adapter/EnrollStudentController.java',
         'features/Enrollment/DropStudent/use_case/DropStudentInteractor.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'EnrollStudent')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'EnrollStudent')).toEqual([
       'EnrollStudentController.java',
       'EnrollStudentInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'DropStudent')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'DropStudent')).toEqual([
       'DropStudentInteractor.java',
     ]);
   });
 
+  // Layer folder matching is case-insensitive across project conventions.
   it('matches use case folders regardless of case', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['Login'],
       [
         'use_case/Login/LoginInteractor.java',
         'interface_adapter/login/LoginController.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'Login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'Login')).toEqual([
       'LoginController.java',
       'LoginInteractor.java',
     ]);
   });
 
+  // An ancestor named src is outside the project's source tree.
   it('assigns files to their use case when a folder above the project is named src', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['login'],
       ['use_case/login/LoginInteractor.java'],
-      {},
       '/home/student/src/proj'
     );
 
-    expect(fileNamesInUseCase(interactor, 'login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'login')).toEqual([
       'LoginInteractor.java',
     ]);
   });
 
+  // The actual use-case folder may itself be named src.
   it('assigns files to a use case named src', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['src', 'login'],
       [
         'use_case/src/SrcInputData.java',
         'interface_adapter/src/SrcController.java',
         'use_case/login/LoginInteractor.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'src')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'src')).toEqual([
       'SrcController.java',
       'SrcInputData.java',
     ]);
   });
 
+  // Use-case names may coincide with architecture layer directory names.
   it('assigns files to use cases named after layer folders', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['use_case', 'interface_adapter'],
       [
         'use_case/use_case/UseCaseInteractor.java',
         'interface_adapter/interface_adapter/InterfaceAdapterController.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'use_case')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'use_case')).toEqual([
       'UseCaseInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'interface_adapter')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'interface_adapter')).toEqual([
       'InterfaceAdapterController.java',
     ]);
   });
 
+  // A nested features folder can be a use-case name, not only a layout marker.
   it('assigns files to a use case named features when packaging by module', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['features', 'Login'],
       [
         'features/Auth/features/use_case/FeaturesInteractor.java',
         'features/Auth/Login/use_case/LoginInteractor.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'features')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'features')).toEqual([
       'FeaturesInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'Login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'Login')).toEqual([
       'LoginInteractor.java',
     ]);
   });

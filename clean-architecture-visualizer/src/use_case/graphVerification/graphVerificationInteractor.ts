@@ -1,8 +1,7 @@
-import path from 'node:path';
 import type { CleanArchInfoAccessInterface } from '../../data_access/cleanArchInfoAccessInterface.js';
 import type { FileAccessInterface } from '../../data_access/fileAccessInterface.js';
 import type { SessionDbAccessInterface } from '../../data_access/sessionDBAccessInterface.js';
-import { UseCaseGraph } from '../../entity/useCaseGraph.js';
+import type { UseCaseGraph } from '../../entity/useCaseGraph.js';
 import type { CleanLayer } from '../../types/clean-layer.js';
 import type { CleanNode } from '../../types/cleanNode.js';
 import type { RelationshipType } from '../../types/relationship.js';
@@ -15,11 +14,8 @@ import type { GraphVerificationInputBoundary } from './graphVerificationInputBou
 import type { GraphVerificationInputData } from './graphVerificationInputData.js';
 import type { GraphVerificationOutputBoundary } from './graphVerificationOutputBoundary.js';
 import { GraphVerificationOutputData } from './graphVerificationOutputData.js';
-import {
-  FEATURES_DIRECTORY,
-  INTERNAL_DIRECTORIES,
-  SourceFileDiscovery,
-} from './source-file-discovery.js';
+import { SourceFileDiscovery } from './source-file-discovery.js';
+import { UseCaseGraphBuilder } from './use-case-graph-builder.js';
 
 export class GraphVerificationInteractor
   implements GraphVerificationInputBoundary
@@ -28,6 +24,7 @@ export class GraphVerificationInteractor
   private readonly internalFilePaths = new Map<string, string>();
   private readonly externalFilePaths = new Map<string, string>();
   private readonly sourceFileDiscovery: SourceFileDiscovery;
+  private readonly useCaseGraphBuilder: UseCaseGraphBuilder;
 
   // The node of files <File Name, Node>
   private readonly externalNodes: Record<string, CleanNode> = {};
@@ -46,6 +43,7 @@ export class GraphVerificationInteractor
   ) {
     this.outputData = outputData;
     this.sourceFileDiscovery = new SourceFileDiscovery(fileAccess);
+    this.useCaseGraphBuilder = new UseCaseGraphBuilder(fileAccess);
   }
 
   async execute(inputData: GraphVerificationInputData): Promise<void> {
@@ -55,7 +53,9 @@ export class GraphVerificationInteractor
 
     // main use case logic
     await this.buildFilePaths();
-    await this.buildUseCaseGraphs();
+    this.useCaseGraphList.push(
+      ...(await this.useCaseGraphBuilder.build(this.internalFilePaths))
+    );
     await this.developOutNeighbours();
     await this.verifyOutNeighbours();
     await this.populateDatabase();
@@ -78,22 +78,6 @@ export class GraphVerificationInteractor
     }
     for (const [fileName, filePath] of discoveredFiles.externalFilePaths) {
       this.externalFilePaths.set(fileName, filePath);
-    }
-  }
-
-  /**
-   * Create a UseCaseGraph for each use case, and assign files to that use case.
-   */
-  private async buildUseCaseGraphs(): Promise<void> {
-    const useCases = await this.fileAccess.getUseCases();
-    for (const useCase of useCases) {
-      const graph = new UseCaseGraph(useCase);
-      for (const [fileName, filePath] of this.internalFilePaths) {
-        if (this.isInUseCase(filePath, useCase)) {
-          graph.addFile(fileName, filePath);
-        }
-      }
-      this.useCaseGraphList.push(graph);
     }
   }
 
@@ -158,7 +142,11 @@ export class GraphVerificationInteractor
           // switch screens, since both are in the interface adapters layer.
           const targetIsShared =
             (fromNode === 'presenter' && toNode === 'viewModel') ||
-            !this.belongsToOtherUseCase(target.filePath, graph.getName());
+            !this.useCaseGraphBuilder.belongsToOtherUseCase(
+              target.filePath,
+              graph.getName(),
+              this.useCaseGraphList
+            );
 
           //Check if the imported file is an external file path
           if (
@@ -755,53 +743,5 @@ export class GraphVerificationInteractor
   }
   getCrossUseCaseEdges(): [CleanNode, CleanNode][][] {
     return structuredClone(this.crossUseCaseEdges);
-  }
-
-  private belongsToOtherUseCase(
-    filePath: string,
-    currentName: string
-  ): boolean {
-    return this.useCaseGraphList.some(
-      (g) =>
-        g.getName() !== currentName && this.isInUseCase(filePath, g.getName())
-    );
-  }
-
-  /**
-   * Check whether a file is in a use case's folder, ignoring case, since a
-   * project may write `use_case/Login/` but `interface_adapter/login/`.
-   * @param filePath the path to a file.
-   * @param useCase the name of a use case.
-   * @returns true if the file's use case folder has that name.
-   */
-  private isInUseCase(filePath: string, useCase: string): boolean {
-    return (
-      this.useCaseFolderOf(filePath)?.toLowerCase() === useCase.toLowerCase()
-    );
-  }
-
-  /**
-   * Find the name of the use case folder a file is in: the folder after
-   * `features/<feature>/` when packaging by module, otherwise the folder
-   * after `use_case/` or `interface_adapter/`. The path is read from the
-   * project folder down, so folders above the project are skipped, and the
-   * first match is taken, so a use case may share a name with a layer folder.
-   * @param filePath the path to a file.
-   * @returns the folder name, or undefined if the file is not in one.
-   */
-  private useCaseFolderOf(filePath: string): string | undefined {
-    const fromProject = path.relative(process.cwd(), filePath);
-    const projectPath =
-      fromProject.startsWith('..') || path.isAbsolute(fromProject)
-        ? filePath
-        : fromProject;
-    const allFolders = projectPath.split(/[\\/]/).slice(0, -1);
-    const folders = allFolders.slice(allFolders.indexOf('src') + 1);
-    const featuresIndex = folders.indexOf(FEATURES_DIRECTORY);
-    if (featuresIndex !== -1) return folders[featuresIndex + 2];
-    const layerFolderIndex = folders.findIndex((folder) =>
-      INTERNAL_DIRECTORIES.includes(folder)
-    );
-    return layerFolderIndex === -1 ? undefined : folders[layerFolderIndex + 1];
   }
 }
