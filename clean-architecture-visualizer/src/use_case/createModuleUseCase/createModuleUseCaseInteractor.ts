@@ -56,12 +56,10 @@ export class CreateModuleUseCaseInteractor
         return;
       }
 
-      // check if feature exists
-      const currFeatureDirectory = await this.fileAccess.bfsFindDir(
-        featuresDirectory as string,
-        feature
-      );
-      if (!currFeatureDirectory) {
+      // A feature must be a direct child of the features directory; searching
+      // deeper would match use case directories with the same name.
+      const currFeatureDirectory = path.join(featuresDirectory, feature);
+      if (!(await this.fileAccess.exists(currFeatureDirectory))) {
         this.presenter.showFailView(
           'The input feature does not exist in the features directory. Please choose a feature that does exist or create this feature.'
         );
@@ -76,7 +74,7 @@ export class CreateModuleUseCaseInteractor
         return;
       }
 
-      const useCasePath = path.join(currFeatureDirectory as string, usecase);
+      const useCasePath = path.join(currFeatureDirectory, usecase);
       // Create all directories
       await this.fileAccess.createDirectory(useCasePath);
 
