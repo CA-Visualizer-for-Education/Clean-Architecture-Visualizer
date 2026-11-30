@@ -22,6 +22,7 @@ describe('CreateFeatureInteractor', () => {
     };
 
     outputData = new CreateModuleUseCaseOutputData();
+    mockFileAccess.exists.mockResolvedValue(true);
   });
 
   function runInteractor(feature: string, usecase: string) {
@@ -64,9 +65,6 @@ describe('CreateFeatureInteractor', () => {
       .mockResolvedValueOnce('/root/src/java');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(async (_, _dirName) => null);
     await runInteractor('new Feature', 'new UseCase');
 
@@ -98,9 +96,6 @@ describe('CreateFeatureInteractor', () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce('/root/src/python');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(async (_, _dirName) => null);
     await runInteractor('newFeature', 'newUseCase');
 
@@ -135,9 +130,6 @@ describe('CreateFeatureInteractor', () => {
       .mockResolvedValueOnce('/root/src/javascript');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(async (_, _dirName) => null);
     await runInteractor('newFeature', 'newUseCase');
 
@@ -173,9 +165,6 @@ describe('CreateFeatureInteractor', () => {
       .mockResolvedValueOnce('/root/src/typescript');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(async (_, _dirName) => null);
     await runInteractor('newFeature', 'newUseCase');
 
@@ -223,10 +212,14 @@ describe('CreateFeatureInteractor', () => {
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce('root/src/typescript');
 
-    mockFileAccess.bfsFindDir
-      .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(async (_, _dirName) => null);
+    mockFileAccess.bfsFindDir.mockImplementationOnce(
+      async (_, dirName) => `/root/src/${dirName}`
+    );
+    mockFileAccess.exists.mockResolvedValue(false);
     await runInteractor('newFeature', 'newUseCase');
+    expect(mockFileAccess.exists).toHaveBeenCalledWith(
+      '/root/src/features/newFeature'
+    );
     expect(mockPresenter.showSuccessView).not.toHaveBeenCalled();
     expect(mockPresenter.showFailView).toHaveBeenCalledWith(
       'The input feature does not exist in the features directory. Please choose a feature that does exist or create this feature.'
@@ -238,9 +231,6 @@ describe('CreateFeatureInteractor', () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce('/root/src/python');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(
         async (_, dirName) => `/root/src/features/newFeature/${dirName}`
       );
@@ -256,9 +246,6 @@ describe('CreateFeatureInteractor', () => {
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
       .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
-      .mockImplementationOnce(
         async (_, dirName) => `/root/src/features/blah/${dirName}`
       );
     await runInteractor('newFeature', 'newUseCase');
@@ -268,15 +255,34 @@ describe('CreateFeatureInteractor', () => {
     );
   });
 
+  it('Fails when the feature name only matches a nested use case directory.', async () => {
+    // Regression: features/Accounts/Profile is a use case, not a feature.
+    mockFileAccess.getCurrentPath.mockResolvedValue('/root');
+    mockFileAccess.bfsFindDir.mockImplementation(async (_, dirName) => {
+      if (dirName === 'java') return '/root/src/main/java';
+      if (dirName === 'features') return '/root/src/main/java/features';
+      if (dirName === 'Profile')
+        return '/root/src/main/java/features/Accounts/Profile';
+      return null;
+    });
+    mockFileAccess.exists.mockImplementation(
+      async (p) => p === '/root/src/main/java/features/Accounts'
+    );
+    await runInteractor('Profile', 'Edit');
+    expect(mockPresenter.showSuccessView).not.toHaveBeenCalled();
+    expect(mockPresenter.showFailView).toHaveBeenCalledWith(
+      'The input feature does not exist in the features directory. Please choose a feature that does exist or create this feature.'
+    );
+    expect(mockFileAccess.createDirectory).not.toHaveBeenCalled();
+    expect(mockFileAccess.createFile).not.toHaveBeenCalled();
+  });
+
   it('Fails if an unexpected error occurs during directory creation.', async () => {
     // Arrange
     mockFileAccess.getCurrentPath.mockResolvedValue('/root');
     mockFileAccess.bfsFindDir.mockResolvedValueOnce('/root/src/python');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(async (_, _dirName) => null);
     mockFileAccess.createDirectory.mockRejectedValue(new Error('Disk Full'));
     await runInteractor('newFeature', 'newUseCase');
@@ -290,9 +296,6 @@ describe('CreateFeatureInteractor', () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce('/root/src/python');
     mockFileAccess.bfsFindDir
       .mockImplementationOnce(async (_, dirName) => `/root/src/${dirName}`)
-      .mockImplementationOnce(
-        async (_, dirName) => `/root/src/features/${dirName}`
-      )
       .mockImplementationOnce(async (_, _dirName) => null);
     mockFileAccess.createFile.mockRejectedValue(
       new Error('Failed to create directory.')
