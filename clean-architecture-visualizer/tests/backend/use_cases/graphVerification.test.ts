@@ -18,6 +18,7 @@ import type { Relationship } from '../../../src/types/relationship.js';
 import { GraphVerificationInputData } from '../../../src/use_case/graphVerification/graphVerificationInputData.js';
 import { GraphVerificationInteractor } from '../../../src/use_case/graphVerification/graphVerificationInteractor.js';
 import { GraphVerificationOutputData } from '../../../src/use_case/graphVerification/graphVerificationOutputData.js';
+import { ImportGraphBuilder } from '../../../src/use_case/graphVerification/import-graph-builder.js';
 import { SourceFileDiscovery } from '../../../src/use_case/graphVerification/source-file-discovery.js';
 import { UseCaseGraphBuilder } from '../../../src/use_case/graphVerification/use-case-graph-builder.js';
 
@@ -2556,5 +2557,69 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     expect(fileNamesInUseCase(graphs, 'Login')).toEqual([
       'LoginInteractor.java',
     ]);
+  });
+});
+describe('ImportGraphBuilder', () => {
+  /** Builds graph edges and reports cross-use-case imports through its public API. */
+  it('updates use-case graphs and returns cross-use-case import details', async () => {
+    const loginInteractorPath = '/mock/use_case/login/LoginInteractor.java';
+    const loginOutputDataPath = '/mock/use_case/login/LoginOutputData.java';
+    const loginInputDataPath = '/mock/use_case/login/LoginInputData.java';
+    const logoutControllerPath =
+      '/mock/interface_adapter/logout/LogoutController.java';
+    const loginGraph = new UseCaseGraph('login');
+    loginGraph.addFile('LoginInteractor.java', loginInteractorPath);
+    loginGraph.addFile('LoginOutputData.java', loginOutputDataPath);
+    loginGraph.addFile('LoginInputData.java', loginInputDataPath);
+    const logoutGraph = new UseCaseGraph('logout');
+    logoutGraph.addFile('LogoutController.java', logoutControllerPath);
+
+    const internalFilePaths = new Map<string, string>([
+      ['LoginInteractor.java', loginInteractorPath],
+      ['LoginOutputData.java', loginOutputDataPath],
+      ['LoginInputData.java', loginInputDataPath],
+      ['LogoutController.java', logoutControllerPath],
+    ]);
+    const fileContents = new Map<string, Relationship[]>();
+    fileContents.set(loginInteractorPath, [
+      { fileName: loginOutputDataPath, relationshipType: 'implements' },
+    ]);
+    fileContents.set(logoutControllerPath, [
+      { fileName: loginInputDataPath, relationshipType: 'dependency' },
+    ]);
+    const useCaseGraphBuilder = {
+      belongsToOtherUseCase: (
+        filePath: string,
+        currentName: string,
+        graphs: UseCaseGraph[]
+      ) =>
+        graphs.some(
+          (graph) =>
+            graph.getName() !== currentName &&
+            [...graph.getFiles().values()].includes(filePath)
+        ),
+    };
+    const importGraphBuilder = new ImportGraphBuilder(
+      new MockFileAccess(fileContents, new Map()),
+      useCaseGraphBuilder
+    );
+
+    const result = await importGraphBuilder.build(
+      [loginGraph, logoutGraph],
+      internalFilePaths,
+      new Map()
+    );
+
+    expect(loginGraph.getNodeNeighbours('useCaseInteractor')).toContain(
+      'outputData'
+    );
+    expect(loginGraph.getEdgeType('useCaseInteractor', 'outputData')).toBe(
+      'implements'
+    );
+    expect(result.crossUseCaseEdges).toEqual([
+      [],
+      [['controller', 'inputData']],
+    ]);
+    expect(result.crossUseCaseFiles).toEqual(new Set([logoutControllerPath]));
   });
 });
