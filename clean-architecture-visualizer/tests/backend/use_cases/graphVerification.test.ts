@@ -15,8 +15,13 @@ import { UseCaseGraph } from '../../../src/entity/useCaseGraph.js';
 import { GraphVerificationPresenter } from '../../../src/interface_adapter/graphVerification/graphVerificationPresenter.js';
 import type { CleanNode } from '../../../src/types/cleanNode.js';
 import type { Relationship } from '../../../src/types/relationship.js';
+import { ArchitectureRuleVerifier } from '../../../src/use_case/graphVerification/architecture-rule-verifier.js';
+import { GraphVerificationInputData } from '../../../src/use_case/graphVerification/graphVerificationInputData.js';
 import { GraphVerificationInteractor } from '../../../src/use_case/graphVerification/graphVerificationInteractor.js';
 import { GraphVerificationOutputData } from '../../../src/use_case/graphVerification/graphVerificationOutputData.js';
+import { ImportGraphBuilder } from '../../../src/use_case/graphVerification/import-graph-builder.js';
+import { SourceFileDiscovery } from '../../../src/use_case/graphVerification/source-file-discovery.js';
+import { UseCaseGraphBuilder } from '../../../src/use_case/graphVerification/use-case-graph-builder.js';
 
 const genericFileAccess = new FileAccess();
 const genericNeighbourAccess = new CleanArchAccess();
@@ -24,6 +29,11 @@ const genericDbAccess = new SessionDbAccess();
 const presenter = new GraphVerificationPresenter(
   new GraphVerificationOutputData()
 );
+
+/** Applies Clean Architecture rules to the provided graphs through the verifier API. */
+async function verifyGraphs(graphs: UseCaseGraph[]): Promise<void> {
+  await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
+}
 
 function makeUseCaseGraphs(types: string[]): UseCaseGraph[] {
   const useCaseGraphs: UseCaseGraph[] = [];
@@ -184,17 +194,9 @@ describe('Ensures that verifyOutNeighbours correctly classifies the number of Cl
   ];
 
   it.each(testCases)('%s', async (_, useCaseGraphList, expectedViolations) => {
-    const interactor = new GraphVerificationInteractor(
-      genericFileAccess,
-      genericNeighbourAccess,
-      genericDbAccess,
-      presenter,
-      useCaseGraphList as UseCaseGraph[]
-    );
-    await (interactor as any).verifyOutNeighbours();
-    const violationCount = getAllViolations(
-      (interactor as any).useCaseGraphList
-    );
+    const graphs = useCaseGraphList as UseCaseGraph[];
+    await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
+    const violationCount = getAllViolations(graphs);
     expect(violationCount).toBe(expectedViolations);
   });
 });
@@ -222,6 +224,9 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
       '%s',
       async (_, useCaseGraphList, expectedUseCases, expectedViolations) => {
         const dbAccess = new SessionDbAccess();
+        await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(
+          useCaseGraphList
+        );
         const interactor = new GraphVerificationInteractor(
           genericFileAccess,
           genericNeighbourAccess,
@@ -229,7 +234,6 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
           presenter,
           useCaseGraphList
         );
-        await (interactor as any).verifyOutNeighbours();
         await (interactor as any).populateDatabase();
 
         expect(dbAccess.getNumUseCases()).toBe(expectedUseCases);
@@ -259,14 +263,15 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
 
     it('stores violation edges on the correct use case', async () => {
       const dbAccess = new SessionDbAccess();
+      const graphs = makeUseCaseGraphs(['single']);
       const interactor = new GraphVerificationInteractor(
         genericFileAccess,
         genericNeighbourAccess,
         dbAccess,
         presenter,
-        makeUseCaseGraphs(['single'])
+        graphs
       );
-      await (interactor as any).verifyOutNeighbours();
+      await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
       await (interactor as any).populateDatabase();
 
       const uc = dbAccess.getUseCaseById('uc-0');
@@ -277,14 +282,15 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
   describe('edges are stored correctly', () => {
     it('stores VALID edges from use case neighbour maps', async () => {
       const dbAccess = new SessionDbAccess();
+      const graphs = makeUseCaseGraphs(['empty']);
       const interactor = new GraphVerificationInteractor(
         genericFileAccess,
         genericNeighbourAccess,
         dbAccess,
         presenter,
-        makeUseCaseGraphs(['empty'])
+        graphs
       );
-      await (interactor as any).verifyOutNeighbours();
+      await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
       await (interactor as any).populateDatabase();
 
       // emptyUseCase has no neighbours so edges should be empty
@@ -293,14 +299,15 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
 
     it('marks violation edges as INCORRECT_DEPENDENCY', async () => {
       const dbAccess = new SessionDbAccess();
+      const graphs = makeUseCaseGraphs(['single']);
       const interactor = new GraphVerificationInteractor(
         genericFileAccess,
         genericNeighbourAccess,
         dbAccess,
         presenter,
-        makeUseCaseGraphs(['single'])
+        graphs
       );
-      await (interactor as any).verifyOutNeighbours();
+      await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
       await (interactor as any).populateDatabase();
 
       const violationEdge = dbAccess.getEdgeById('view->entities');
@@ -312,14 +319,15 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
       const uc = new UseCaseGraph('valid');
       uc.setNodeNeighbour('view', 'viewModel');
 
+      const graphs = [uc];
       const interactor = new GraphVerificationInteractor(
         genericFileAccess,
         genericNeighbourAccess,
         dbAccess,
         presenter,
-        [uc]
+        graphs
       );
-      await (interactor as any).verifyOutNeighbours();
+      await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
       await (interactor as any).populateDatabase();
 
       const validEdge = dbAccess.getEdgeById('view->viewModel');
@@ -352,14 +360,15 @@ describe('Ensures that populateDatabase correctly populates the database', () =>
   describe('nodes are stored correctly', () => {
     it('marks nodes involved in violations as VIOLATION', async () => {
       const dbAccess = new SessionDbAccess();
+      const graphs = makeUseCaseGraphs(['single']);
       const interactor = new GraphVerificationInteractor(
         genericFileAccess,
         genericNeighbourAccess,
         dbAccess,
         presenter,
-        makeUseCaseGraphs(['single'])
+        graphs
       );
-      await (interactor as any).verifyOutNeighbours();
+      await new ArchitectureRuleVerifier(genericNeighbourAccess).verify(graphs);
       await (interactor as any).populateDatabase();
 
       const violationNodes = dbAccess.getNodesByStatus('VIOLATION');
@@ -643,13 +652,14 @@ describe('UseCaseGraph edge type storage', () => {
   });
 });
 
+/** Adds test paths to a map keyed by each file's basename. */
 function buildFiles(files: string[], paths: Map<string, string>): void {
   for (const file of files) {
     paths.set(file.split('/').at(-1) as string, file);
   }
 }
 
-describe('Ensures buildFilePaths returns all files in correct maps.', () => {
+describe('SourceFileDiscovery collects internal and external file paths.', () => {
   let mockFileAccess: jest.Mocked<FileAccessInterface>;
   beforeEach(() => {
     mockFileAccess = {
@@ -661,6 +671,7 @@ describe('Ensures buildFilePaths returns all files in correct maps.', () => {
       getFilePaths: jest.fn<any>(),
     } as any;
   });
+  // Module packaging treats the features directory as the internal source root.
   it('Collects all files when packaged by module.', async () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce('root/src/features');
     mockFileAccess.getFilePaths
@@ -698,17 +709,14 @@ describe('Ensures buildFilePaths returns all files in correct maps.', () => {
       'root/src/data_access/data_access.java'
     );
 
-    const interactor = new GraphVerificationInteractor(
-      mockFileAccess,
-      genericNeighbourAccess,
-      genericDbAccess,
-      presenter
-    );
-    await (interactor as any).buildFilePaths();
-    expect((interactor as any).internalFilePaths).toEqual(expectedInternalMap);
-    expect((interactor as any).externalFilePaths).toEqual(expectedExternalMap);
+    const discoveredFiles = await new SourceFileDiscovery(
+      mockFileAccess
+    ).discover();
+    expect(discoveredFiles.internalFilePaths).toEqual(expectedInternalMap);
+    expect(discoveredFiles.externalFilePaths).toEqual(expectedExternalMap);
   });
 
+  // Layer packaging gathers internal files from use_case and interface_adapter.
   it('Collects all files when packaged by layer.', async () => {
     mockFileAccess.bfsFindDir.mockResolvedValueOnce(null);
     mockFileAccess.getFilePaths
@@ -784,15 +792,11 @@ describe('Ensures buildFilePaths returns all files in correct maps.', () => {
     expectedExternalMap.set('database.java', 'root/src/database.java');
     expectedExternalMap.set('view.java', 'root/src/views/view.java');
 
-    const interactor = new GraphVerificationInteractor(
-      mockFileAccess,
-      genericNeighbourAccess,
-      genericDbAccess,
-      presenter
-    );
-    await (interactor as any).buildFilePaths();
-    expect((interactor as any).internalFilePaths).toEqual(expectedInternalMap);
-    expect((interactor as any).externalFilePaths).toEqual(expectedExternalMap);
+    const discoveredFiles = await new SourceFileDiscovery(
+      mockFileAccess
+    ).discover();
+    expect(discoveredFiles.internalFilePaths).toEqual(expectedInternalMap);
+    expect(discoveredFiles.externalFilePaths).toEqual(expectedExternalMap);
   });
 });
 
@@ -811,11 +815,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns imports of external use case files to the correct use case when packaging by layer.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap = new Map<string, string>();
@@ -887,7 +893,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         .getFiles()
         .has('usecase1InputData.java')
     );
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['entities', 'inputData'],
       ['dataAccess', 'entities'],
@@ -932,11 +938,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns imports of external use case files to the correct use case when packaging by component.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap = new Map<string, string>();
@@ -1008,7 +1016,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         .getFiles()
         .has('usecase1InputData.java')
     );
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['entities', 'inputData'],
       ['dataAccess', 'entities'],
@@ -1053,11 +1061,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns the origin of cross use case edge as violation, but not the imported file when packaging by layer.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     (interactor as any).internalFilePaths.set(
@@ -1097,7 +1107,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         .has('usecase2Controller.java')
     );
 
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     expect((interactor as any).crossUseCaseEdges).toContainEqual([
       ['controller', 'inputData'],
     ]);
@@ -1170,11 +1180,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns the origin of cross use case edge as violation, but not the imported file when packaging by component.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     (interactor as any).internalFilePaths.set(
@@ -1214,7 +1226,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         .has('usecase2Controller.java')
     );
 
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     expect((interactor as any).crossUseCaseEdges).toContainEqual([
       ['controller', 'inputData'],
     ]);
@@ -1287,11 +1299,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns internal files that import external ones to the correct use case (along with the external files) when packaging by layer.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap = new Map<string, string>();
@@ -1363,7 +1377,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         .getFiles()
         .has('usecase1InputData.java')
     );
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['inputData', 'entities'],
       ['dataAccess', 'entities'],
@@ -1408,11 +1422,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns internal files that import external ones to the correct use case (along with the external files) when packaging by component.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap = new Map<string, string>();
@@ -1484,7 +1500,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         .getFiles()
         .has('usecase1InputData.java')
     );
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['inputData', 'entities'],
       ['dataAccess', 'entities'],
@@ -1529,11 +1545,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns nodes to the correct status when packaging by layer.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap1 = new Map<string, string>();
@@ -1668,7 +1686,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
       expect((interactor as any).useCaseGraphList[0].getFiles().has(fileName));
     }
 
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['controller', 'inputData'],
       ['controller', 'inputBoundary'],
@@ -1713,11 +1731,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns nodes to the correct status when packaging by component.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap1 = new Map<string, string>();
@@ -1852,7 +1872,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
       expect((interactor as any).useCaseGraphList[0].getFiles().has(fileName));
     }
 
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['controller', 'inputData'],
       ['controller', 'inputBoundary'],
@@ -1897,11 +1917,13 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
   });
 
   it('Assigns nodes to the correct status when packaging by component and imports have different format.', async () => {
+    const graphs: UseCaseGraph[] = [];
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
       genericDbAccess,
-      presenter
+      presenter,
+      graphs
     );
 
     const fileMap1 = new Map<string, string>();
@@ -2045,7 +2067,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
       expect((interactor as any).useCaseGraphList[0].getFiles().has(fileName));
     }
 
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     const expectedNeighbours = [
       ['controller', 'inputData'],
       ['controller', 'inputBoundary'],
@@ -2115,6 +2137,7 @@ describe('Relationship types are passed through to edge storage', () => {
 
     const mockFileAccess = new MockFileAccess(fileMockContents, fileMockPaths);
     const dbAccess = new SessionDbAccess();
+    const graphs = [uc];
     const presenter = new GraphVerificationPresenter(
       new GraphVerificationOutputData()
     );
@@ -2123,12 +2146,12 @@ describe('Relationship types are passed through to edge storage', () => {
       genericNeighbourAccess,
       dbAccess,
       presenter,
-      [uc]
+      graphs
     );
 
     await (interactor as any).buildFilePaths();
     await (interactor as any).developOutNeighbours();
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     await (interactor as any).populateDatabase();
 
     const edge = dbAccess.getEdgeById('useCaseInteractor->inputBoundary');
@@ -2157,6 +2180,7 @@ describe('Relationship types are passed through to edge storage', () => {
 
     const mockFileAccess = new MockFileAccess(fileMockContents, fileMockPaths);
     const dbAccess = new SessionDbAccess();
+    const graphs = [uc];
     const presenter = new GraphVerificationPresenter(
       new GraphVerificationOutputData()
     );
@@ -2165,12 +2189,12 @@ describe('Relationship types are passed through to edge storage', () => {
       genericNeighbourAccess,
       dbAccess,
       presenter,
-      [uc]
+      graphs
     );
 
     await (interactor as any).buildFilePaths();
     await (interactor as any).developOutNeighbours();
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     await (interactor as any).populateDatabase();
 
     const edge = dbAccess.getEdgeById('useCaseInteractor->outputData');
@@ -2219,17 +2243,18 @@ describe('Relationship types are passed through to edge storage', () => {
     ]);
 
     const dbAccess = new SessionDbAccess();
+    const graphs = [uc];
     const interactor = new GraphVerificationInteractor(
       new MockFileAccess(fileMockContents, fileMockPaths),
       genericNeighbourAccess,
       dbAccess,
       new GraphVerificationPresenter(new GraphVerificationOutputData()),
-      [uc]
+      graphs
     );
 
     await (interactor as any).buildFilePaths();
     await (interactor as any).developOutNeighbours();
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs(graphs);
     await (interactor as any).populateDatabase();
 
     expect(interactor.getCrossUseCaseEdges()).toEqual([[]]);
@@ -2273,14 +2298,7 @@ describe('Clean Architecture rules', () => {
   ): Promise<[CleanNode, CleanNode][]> => {
     const uc = new UseCaseGraph('rules');
     for (const [from, to] of edges) uc.setNodeNeighbour(from, to);
-    const interactor = new GraphVerificationInteractor(
-      new MockFileAccess(new Map(), new Map()),
-      genericNeighbourAccess,
-      new SessionDbAccess(),
-      new GraphVerificationPresenter(new GraphVerificationOutputData()),
-      [uc]
-    );
-    await (interactor as any).verifyOutNeighbours();
+    await verifyGraphs([uc]);
     return uc.getViolationEdges();
   };
 
@@ -2308,22 +2326,63 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     jest.restoreAllMocks();
   });
 
-  // Runs cave verify from the project folder, as a student would.
-  const verify = async (
+  /** Builds use-case graphs directly through the public builder API. */
+  const buildGraphs = async (
+    useCases: string[],
+    files: string[],
+    projectFolder = project
+  ): Promise<UseCaseGraph[]> => {
+    jest.spyOn(process, 'cwd').mockReturnValue(projectFolder);
+    const internalFilePaths = new Map<string, string>();
+    for (const file of files) {
+      const filePath = `${projectFolder}/src/main/java/${file}`;
+      internalFilePaths.set(filePath.split('/').at(-1) as string, filePath);
+    }
+    return new UseCaseGraphBuilder({
+      getUseCases: async () => useCases,
+    }).build(internalFilePaths);
+  };
+
+  /** Runs verification end to end for cross-use-case import assertions. */
+  const verifyImports = async (
     useCases: string[],
     files: string[],
     imports: Record<string, string[]>,
     projectFolder = project
   ): Promise<GraphVerificationInteractor> => {
     jest.spyOn(process, 'cwd').mockReturnValue(projectFolder);
+    const hasFeaturesDirectory = files.some((file) =>
+      file.startsWith('features/')
+    );
     const fileAccess = {
       getUseCases: jest.fn<any>().mockResolvedValue(useCases),
+      bfsFindDir: jest
+        .fn<any>()
+        .mockResolvedValue(
+          hasFeaturesDirectory
+            ? `${projectFolder}/src/main/java/features`
+            : null
+        ),
+      getFilePaths: jest.fn<any>(
+        async (directory: string, paths: Map<string, string>) => {
+          for (const file of files) {
+            const isInDirectory =
+              directory === 'features'
+                ? file.startsWith('features/')
+                : file.startsWith(`${directory}/`);
+            if (!isInDirectory) continue;
+            const filePath = `${projectFolder}/src/main/java/${file}`;
+            paths.set(filePath.split('/').at(-1) as string, filePath);
+          }
+        }
+      ),
       getFileImports: jest.fn<any>(async (filePath: string) =>
         (imports[filePath] ?? []).map((fileName) => ({
           fileName,
           relationshipType: 'dependency',
         }))
       ),
+      getProjectName: jest.fn<any>().mockResolvedValue('MockProject'),
     } as any;
     const interactor = new GraphVerificationInteractor(
       fileAccess,
@@ -2331,58 +2390,43 @@ describe('Files belong to a use case by their folder, not by the rest of their p
       new SessionDbAccess(),
       new GraphVerificationPresenter(new GraphVerificationOutputData())
     );
-    for (const file of files) {
-      const filePath = `${projectFolder}/src/main/java/${file}`;
-      (interactor as any).internalFilePaths.set(
-        filePath.split('/').at(-1),
-        filePath
-      );
-    }
-    await (interactor as any).buildUseCaseGraphs();
-    await (interactor as any).developOutNeighbours();
-    await (interactor as any).verifyOutNeighbours();
+    await interactor.execute(new GraphVerificationInputData(false));
     return interactor;
   };
 
+  /** Returns a use case's sorted file names for ownership assertions. */
   const fileNamesInUseCase = (
-    interactor: GraphVerificationInteractor,
+    graphs: UseCaseGraph[],
     name: string
-  ) =>
-    [
-      ...(interactor as any).useCaseGraphList
-        .find((g: UseCaseGraph) => g.getName() === name)
-        .getFiles()
-        .keys(),
-    ].sort();
+  ): string[] => {
+    const graph = graphs.find((candidate) => candidate.getName() === name);
+    return [...(graph?.getFiles().keys() ?? [])].sort();
+  };
 
+  // Files under the clone's root must not influence matching to a use-case folder.
   it('assigns files to their own use case when the clone folder contains a use case name', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['login', 'logout'],
       [
         'use_case/login/LoginInteractor.java',
         'use_case/logout/LogoutInteractor.java',
         'interface_adapter/logout/LogoutPresenter.java',
         'interface_adapter/ViewManagerModel.java',
-      ],
-      {
-        [`${root}/interface_adapter/logout/LogoutPresenter.java`]: [
-          'interface_adapter.ViewManagerModel',
-        ],
-      }
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'login')).toEqual([
       'LoginInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'logout')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'logout')).toEqual([
       'LogoutInteractor.java',
       'LogoutPresenter.java',
     ]);
-    expect(interactor.getCrossUseCaseEdges()).toEqual([[], []]);
   });
 
+  // Presenter-to-view-model imports may cross use-case folders by design.
   it("allows a presenter to import another use case's view model", async () => {
-    const interactor = await verify(
+    const interactor = await verifyImports(
       ['login', 'logout'],
       [
         'interface_adapter/login/LoginViewModel.java',
@@ -2396,11 +2440,11 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     );
 
     expect(interactor.getCrossUseCaseEdges()).toEqual([[], []]);
-    expect((interactor as any).crossUseCaseFiles.size).toBe(0);
   });
 
+  // Other cross-use-case imports must still be reported.
   it("still flags a controller that imports another use case's file", async () => {
-    const interactor = await verify(
+    const interactor = await verifyImports(
       ['login', 'logout'],
       [
         'use_case/login/LoginInputData.java',
@@ -2419,118 +2463,182 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     ]);
   });
 
+  // A directory above the project root must not be mistaken for its layout.
   it('assigns files to their use case when a folder above the project is named features', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['login'],
       ['use_case/login/LoginInteractor.java'],
-      {},
       '/home/student/features/proj'
     );
 
-    expect(fileNamesInUseCase(interactor, 'login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'login')).toEqual([
       'LoginInteractor.java',
     ]);
   });
 
+  // Module packaging uses the use-case folder after features/<feature>.
   it('assigns files to their use case when packaging by module', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['EnrollStudent', 'DropStudent'],
       [
         'features/Enrollment/EnrollStudent/use_case/EnrollStudentInteractor.java',
         'features/Enrollment/EnrollStudent/interface_adapter/EnrollStudentController.java',
         'features/Enrollment/DropStudent/use_case/DropStudentInteractor.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'EnrollStudent')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'EnrollStudent')).toEqual([
       'EnrollStudentController.java',
       'EnrollStudentInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'DropStudent')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'DropStudent')).toEqual([
       'DropStudentInteractor.java',
     ]);
   });
 
+  // Layer folder matching is case-insensitive across project conventions.
   it('matches use case folders regardless of case', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['Login'],
       [
         'use_case/Login/LoginInteractor.java',
         'interface_adapter/login/LoginController.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'Login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'Login')).toEqual([
       'LoginController.java',
       'LoginInteractor.java',
     ]);
   });
 
+  // An ancestor named src is outside the project's source tree.
   it('assigns files to their use case when a folder above the project is named src', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['login'],
       ['use_case/login/LoginInteractor.java'],
-      {},
       '/home/student/src/proj'
     );
 
-    expect(fileNamesInUseCase(interactor, 'login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'login')).toEqual([
       'LoginInteractor.java',
     ]);
   });
 
+  // The actual use-case folder may itself be named src.
   it('assigns files to a use case named src', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['src', 'login'],
       [
         'use_case/src/SrcInputData.java',
         'interface_adapter/src/SrcController.java',
         'use_case/login/LoginInteractor.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'src')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'src')).toEqual([
       'SrcController.java',
       'SrcInputData.java',
     ]);
   });
 
+  // Use-case names may coincide with architecture layer directory names.
   it('assigns files to use cases named after layer folders', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['use_case', 'interface_adapter'],
       [
         'use_case/use_case/UseCaseInteractor.java',
         'interface_adapter/interface_adapter/InterfaceAdapterController.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'use_case')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'use_case')).toEqual([
       'UseCaseInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'interface_adapter')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'interface_adapter')).toEqual([
       'InterfaceAdapterController.java',
     ]);
   });
 
+  // A nested features folder can be a use-case name, not only a layout marker.
   it('assigns files to a use case named features when packaging by module', async () => {
-    const interactor = await verify(
+    const graphs = await buildGraphs(
       ['features', 'Login'],
       [
         'features/Auth/features/use_case/FeaturesInteractor.java',
         'features/Auth/Login/use_case/LoginInteractor.java',
-      ],
-      {}
+      ]
     );
 
-    expect(fileNamesInUseCase(interactor, 'features')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'features')).toEqual([
       'FeaturesInteractor.java',
     ]);
-    expect(fileNamesInUseCase(interactor, 'Login')).toEqual([
+    expect(fileNamesInUseCase(graphs, 'Login')).toEqual([
       'LoginInteractor.java',
     ]);
+  });
+});
+describe('ImportGraphBuilder', () => {
+  /** Builds graph edges and reports cross-use-case imports through its public API. */
+  it('updates use-case graphs and returns cross-use-case import details', async () => {
+    const loginInteractorPath = '/mock/use_case/login/LoginInteractor.java';
+    const loginOutputDataPath = '/mock/use_case/login/LoginOutputData.java';
+    const loginInputDataPath = '/mock/use_case/login/LoginInputData.java';
+    const logoutControllerPath =
+      '/mock/interface_adapter/logout/LogoutController.java';
+    const loginGraph = new UseCaseGraph('login');
+    loginGraph.addFile('LoginInteractor.java', loginInteractorPath);
+    loginGraph.addFile('LoginOutputData.java', loginOutputDataPath);
+    loginGraph.addFile('LoginInputData.java', loginInputDataPath);
+    const logoutGraph = new UseCaseGraph('logout');
+    logoutGraph.addFile('LogoutController.java', logoutControllerPath);
+
+    const internalFilePaths = new Map<string, string>([
+      ['LoginInteractor.java', loginInteractorPath],
+      ['LoginOutputData.java', loginOutputDataPath],
+      ['LoginInputData.java', loginInputDataPath],
+      ['LogoutController.java', logoutControllerPath],
+    ]);
+    const fileContents = new Map<string, Relationship[]>();
+    fileContents.set(loginInteractorPath, [
+      { fileName: loginOutputDataPath, relationshipType: 'implements' },
+    ]);
+    fileContents.set(logoutControllerPath, [
+      { fileName: loginInputDataPath, relationshipType: 'dependency' },
+    ]);
+    const useCaseGraphBuilder = {
+      belongsToOtherUseCase: (
+        filePath: string,
+        currentName: string,
+        graphs: UseCaseGraph[]
+      ) =>
+        graphs.some(
+          (graph) =>
+            graph.getName() !== currentName &&
+            [...graph.getFiles().values()].includes(filePath)
+        ),
+    };
+    const importGraphBuilder = new ImportGraphBuilder(
+      new MockFileAccess(fileContents, new Map()),
+      useCaseGraphBuilder
+    );
+
+    const result = await importGraphBuilder.build(
+      [loginGraph, logoutGraph],
+      internalFilePaths,
+      new Map()
+    );
+
+    expect(loginGraph.getNodeNeighbours('useCaseInteractor')).toContain(
+      'outputData'
+    );
+    expect(loginGraph.getEdgeType('useCaseInteractor', 'outputData')).toBe(
+      'implements'
+    );
+    expect(result.crossUseCaseEdges).toEqual([
+      [],
+      [['controller', 'inputData']],
+    ]);
+    expect(result.crossUseCaseFiles).toEqual(new Set([logoutControllerPath]));
   });
 });

@@ -1,8 +1,7 @@
-import path from 'node:path';
 import type { CleanArchInfoAccessInterface } from '../../data_access/cleanArchInfoAccessInterface.js';
 import type { FileAccessInterface } from '../../data_access/fileAccessInterface.js';
 import type { SessionDbAccessInterface } from '../../data_access/sessionDBAccessInterface.js';
-import { UseCaseGraph } from '../../entity/useCaseGraph.js';
+import type { UseCaseGraph } from '../../entity/useCaseGraph.js';
 import type { CleanLayer } from '../../types/clean-layer.js';
 import type { CleanNode } from '../../types/cleanNode.js';
 import type { RelationshipType } from '../../types/relationship.js';
@@ -11,34 +10,25 @@ import type {
   FileStorage,
   NodeStorage,
 } from '../../types/sessionData.js';
+import { ArchitectureRuleVerifier } from './architecture-rule-verifier.js';
 import type { GraphVerificationInputBoundary } from './graphVerificationInputBoundary.js';
 import type { GraphVerificationInputData } from './graphVerificationInputData.js';
 import type { GraphVerificationOutputBoundary } from './graphVerificationOutputBoundary.js';
 import { GraphVerificationOutputData } from './graphVerificationOutputData.js';
+import { ImportGraphBuilder } from './import-graph-builder.js';
+import { SourceFileDiscovery } from './source-file-discovery.js';
+import { UseCaseGraphBuilder } from './use-case-graph-builder.js';
 
 export class GraphVerificationInteractor
   implements GraphVerificationInputBoundary
 {
-  private readonly internalDirectories = ['use_case', 'interface_adapter'];
-  private readonly featuresDirectory = 'features';
-  // Both singular and plural spellings are listed because projects differ
-  // (e.g. `view` vs `views`, `entity` vs `entities`). A directory that does
-  // not exist simply contributes no files.
-  private readonly externalDirectories = [
-    'entity',
-    'entities',
-    'view',
-    'views',
-    'data_access',
-    'database',
-  ];
-
   // Paths are defined as <File Name, File Path>
   private readonly internalFilePaths = new Map<string, string>();
   private readonly externalFilePaths = new Map<string, string>();
-
-  // The node of files <File Name, Node>
-  private readonly externalNodes: Record<string, CleanNode> = {};
+  private readonly sourceFileDiscovery: SourceFileDiscovery;
+  private readonly useCaseGraphBuilder: UseCaseGraphBuilder;
+  private readonly importGraphBuilder: ImportGraphBuilder;
+  private readonly architectureRuleVerifier: ArchitectureRuleVerifier;
 
   private crossUseCaseEdges: [CleanNode, CleanNode][][] = [];
   private crossUseCaseFiles = new Set<string>();
@@ -46,13 +36,22 @@ export class GraphVerificationInteractor
 
   constructor(
     private readonly fileAccess: FileAccessInterface,
-    private readonly cleanArchInfoAccess: CleanArchInfoAccessInterface,
+    cleanArchInfoAccess: CleanArchInfoAccessInterface,
     private readonly db: SessionDbAccessInterface,
     private readonly presenter: GraphVerificationOutputBoundary,
     private readonly useCaseGraphList: UseCaseGraph[] = [],
     outputData: GraphVerificationOutputData = new GraphVerificationOutputData()
   ) {
     this.outputData = outputData;
+    this.sourceFileDiscovery = new SourceFileDiscovery(fileAccess);
+    this.useCaseGraphBuilder = new UseCaseGraphBuilder(fileAccess);
+    this.importGraphBuilder = new ImportGraphBuilder(
+      fileAccess,
+      this.useCaseGraphBuilder
+    );
+    this.architectureRuleVerifier = new ArchitectureRuleVerifier(
+      cleanArchInfoAccess
+    );
   }
 
   async execute(inputData: GraphVerificationInputData): Promise<void> {
@@ -62,9 +61,11 @@ export class GraphVerificationInteractor
 
     // main use case logic
     await this.buildFilePaths();
-    await this.buildUseCaseGraphs();
+    this.useCaseGraphList.push(
+      ...(await this.useCaseGraphBuilder.build(this.internalFilePaths))
+    );
     await this.developOutNeighbours();
-    await this.verifyOutNeighbours();
+    await this.architectureRuleVerifier.verify(this.useCaseGraphList);
     await this.populateDatabase();
 
     // Paths are defined as <File Name, File Path>
@@ -79,348 +80,35 @@ export class GraphVerificationInteractor
    * values being their respective file paths.
    */
   private async buildFilePaths(): Promise<void> {
-    // Must now account for packaging by module -- if features exists, packaging by module
-    const currPath = process.cwd();
-    if (await this.fileAccess.bfsFindDir(currPath, this.featuresDirectory)) {
-      await Promise.all([
-        this.fileAccess.getFilePaths(
-          this.featuresDirectory,
-          this.internalFilePaths
-        ),
-        ...this.externalDirectories.map((dir) =>
-          this.fileAccess.getFilePaths(dir, this.externalFilePaths)
-        ),
-      ]);
-    } else {
-      await Promise.all([
-        ...this.internalDirectories.map((dir) =>
-          this.fileAccess.getFilePaths(dir, this.internalFilePaths)
-        ),
-        ...this.externalDirectories.map((dir) =>
-          this.fileAccess.getFilePaths(dir, this.externalFilePaths)
-        ),
-      ]);
+    const discoveredFiles = await this.sourceFileDiscovery.discover();
+    for (const [fileName, filePath] of discoveredFiles.internalFilePaths) {
+      this.internalFilePaths.set(fileName, filePath);
+    }
+    for (const [fileName, filePath] of discoveredFiles.externalFilePaths) {
+      this.externalFilePaths.set(fileName, filePath);
     }
   }
 
   /**
-   * Create a UseCaseGraph for each use case, and assign files to that use case.
-   */
-  private async buildUseCaseGraphs(): Promise<void> {
-    const useCases = await this.fileAccess.getUseCases();
-    for (const useCase of useCases) {
-      const graph = new UseCaseGraph(useCase);
-      for (const [fileName, filePath] of this.internalFilePaths) {
-        if (this.isInUseCase(filePath, useCase)) {
-          graph.addFile(fileName, filePath);
-        }
-      }
-      this.useCaseGraphList.push(graph);
-    }
-  }
-
-  /**
-   * Build the outneighbourmaps in each use case using the information from the
-   * paths.
-   *
-   * External files (entity, view, data_access, database) are assigned to a use
-   * case only when they are connected to it:
-   *   1. an internal file of the use case imports them, or
-   *   2. they import an internal file of the use case, or
-   *   3. they are connected (through other external files) to a file from 1 or 2.
+   * Delegates import traversal and retains cross-use-case diagnostics.
    */
   private async developOutNeighbours(): Promise<void> {
-    const externalFileNames = [...this.externalFilePaths.keys()].map((name) =>
-      (name.split('.').at(0) ?? '').toLowerCase()
+    const result = await this.importGraphBuilder.build(
+      this.useCaseGraphList,
+      this.internalFilePaths,
+      this.externalFilePaths
     );
-
-    // Maps external files to the names of the use case graphs they belong to
-    const externalFilesToUseCaseGraphs = new Map<string, Set<string>>();
-    // Map external file paths to their representative (default is themselves)
-    const externalFileRepresentative = new Map<string, string>();
-    for (const filePath of this.externalFilePaths.values()) {
-      externalFileRepresentative.set(filePath, filePath);
-      externalFilesToUseCaseGraphs.set(filePath, new Set<string>());
-    }
-    // allEdges will store all of the edges in the form of (fromNodePath, toNodePath, relationshipType)
-    const allEdges: [string, string, RelationshipType][] = [];
-    // map use case graph names to graphs
-    const useCaseGraphNamesToGraph = new Map<string, UseCaseGraph>();
-    for (const graph of this.useCaseGraphList) {
-      useCaseGraphNamesToGraph.set(graph.getName(), graph);
-    }
-    let useCaseIndex = 0;
-    for (const graph of this.useCaseGraphList) {
-      this.crossUseCaseEdges.push([]);
-      // Get a list of formatted file names in this use case (lowercased for case-insensitive matching).
-      const useCaseFiles = [...graph.getFiles().keys()].map((name) =>
-        (name.split('.').at(0) ?? '').toLowerCase()
-      );
-      // We use a shallow copy to prevent looking at external files that import external files
-      // We only want to look at internal files that import external files
-      // Consider removing this if it doesn't affect the overall outcome
-      for (const [fileName, filePath] of [...graph.getFiles()]) {
-        const fromNode = this.resolveNode(filePath);
-        if (!fromNode) continue;
-        this.externalNodes[fileName] = fromNode;
-        // Stores the names of the files imported (does not store the actual path)
-        const imports = await this.fileAccess.getFileImports(filePath);
-        for (const importPath of imports) {
-          const target = this.resolveImportTarget(importPath.fileName);
-          if (!target) continue;
-          const toNode = target.node;
-
-          // Compare on the matched file's name rather than re-parsing the import string,
-          // which may be a relative path ('../foo.js') or a Java package path (a.b.Foo).
-          const importFileNameLower = target.fileName
-            .replace(/\.[^.]+$/, '')
-            .toLowerCase();
-
-          // A presenter may update any use case's view model, for example to
-          // switch screens, since both are in the interface adapters layer.
-          const targetIsShared =
-            (fromNode === 'presenter' && toNode === 'viewModel') ||
-            !this.belongsToOtherUseCase(target.filePath, graph.getName());
-
-          //Check if the imported file is an external file path
-          if (
-            !targetIsShared &&
-            !useCaseFiles.includes(importFileNameLower) &&
-            !externalFileNames.includes(importFileNameLower)
-          ) {
-            this.crossUseCaseEdges[useCaseIndex].push([fromNode, toNode]);
-            this.crossUseCaseFiles.add(filePath);
-          } else {
-            graph.setNodeNeighbour(fromNode, toNode);
-            graph.setEdgeType(fromNode, toNode, importPath.relationshipType);
-            // If the resolved target is an external file, assign it to this use case.
-            // This uses the resolved target rather than the raw import string, so it
-            // works for relative paths and Java package imports as well as exact names.
-            if (
-              this.externalFilePaths.get(target.fileName) === target.filePath
-            ) {
-              graph.addFile(target.fileName, target.filePath);
-              // Adds the use case graph name to the set of use case graphs that the external file belongs to
-              externalFilesToUseCaseGraphs
-                .get(target.filePath)
-                ?.add(graph.getName());
-            }
-          }
-        }
-      }
-      useCaseIndex++;
-    }
-
-    for (const [fileName, filePath] of this.externalFilePaths) {
-      const fromNode = this.resolveNode(filePath);
-      if (!fromNode) continue;
-      this.externalNodes[fileName] = fromNode;
-      const imports = await this.fileAccess.getFileImports(filePath);
-
-      // Get all use case graphs that import this file, add them to externalFilePathToUseCaseGraphs
-      // We only set neighbour if it is an internal file and both paths resolve to clean nodes
-      // There is probably room to optimize since we iterate #graphs * #imports * #internal_files
-      //
-      // NOTE: external files are intentionally NOT added to every graph here. They are
-      // added only when they are connected to the use case (see the doc comment above).
-      for (const graph of this.useCaseGraphList) {
-        for (const importPath of imports) {
-          for (const targetFileName of [...graph.getFiles().keys()]) {
-            if (!this.internalFilePaths.has(targetFileName)) continue;
-            const base = targetFileName.toLowerCase().replace(/\.[^.]+$/, '');
-            const res = importPath.fileName.toLowerCase().includes(base);
-            if (res) {
-              const importNode = this.resolveNode(importPath.fileName);
-              if (importNode) {
-                // We need to set node neighbour and add file now
-                // When we do dsu, we only look at external->external edges
-                graph.setNodeNeighbour(fromNode, importNode);
-                graph.setEdgeType(
-                  fromNode,
-                  importNode,
-                  importPath.relationshipType
-                );
-                graph.addFile(fileName, filePath);
-                externalFilesToUseCaseGraphs
-                  .get(filePath)
-                  ?.add(graph.getName());
-              }
-            }
-          }
-        }
-      }
-
-      // Add all edges to allEdges as long as it resolves to a node and the import is not an
-      // internal file in CA and unite them.
-      for (const importPath of imports) {
-        if (!this.resolveNode(importPath.fileName)) continue;
-        if (
-          this.resolveImportToFileName(
-            this.internalFilePaths,
-            importPath.fileName
-          )
-        ) {
-          continue;
-        }
-
-        const targetFileName = this.resolveImportToFileName(
-          this.externalFilePaths,
-          importPath.fileName
-        );
-
-        if (!targetFileName) continue;
-
-        const toFilePath = this.externalFilePaths.get(targetFileName) as string;
-        allEdges.push([filePath, toFilePath, importPath.relationshipType]);
-        this.unite(
-          filePath,
-          toFilePath,
-          externalFileRepresentative,
-          externalFilesToUseCaseGraphs
-        );
-      }
-    }
-    for (const [fromNodePath, toNodePath, relationshipType] of allEdges) {
-      const fromNodePathRep = this.findRep(
-        fromNodePath,
-        externalFileRepresentative,
-        externalFilesToUseCaseGraphs
-      );
-
-      const fromNode = this.resolveNode(fromNodePath);
-      const toNode = this.resolveNode(toNodePath);
-      for (const useCaseGraphName of externalFilesToUseCaseGraphs.get(
-        fromNodePathRep
-      ) as Set<string>) {
-        const currGraph = useCaseGraphNamesToGraph.get(useCaseGraphName);
-        currGraph?.addFile(fromNodePath.split('/').at(-1) ?? '', fromNodePath);
-        currGraph?.addFile(toNodePath.split('/').at(-1) ?? '', toNodePath);
-        currGraph?.setNodeNeighbour(fromNode as CleanNode, toNode as CleanNode);
-        currGraph?.setEdgeType(
-          fromNode as CleanNode,
-          toNode as CleanNode,
-          relationshipType
-        );
-      }
-    }
+    this.crossUseCaseEdges = result.crossUseCaseEdges;
+    this.crossUseCaseFiles = result.crossUseCaseFiles;
   }
 
   /**
-   * Given an external file path, find the external file path that represents it
-   * @param externalFilePath The external file path we are trying to get the rep of
-   * @param externalFilePathRepresentatives The map of external file paths to their reps
-   * @param externalFilePathToUseCaseGraphs The map of external file paths to the set of use cases they belong to.
-   * @returns The representative (string)
-   */
-  private findRep(
-    externalFilePath: string,
-    externalFilePathRepresentatives: Map<string, string>,
-    externalFilePathToUseCaseGraphs: Map<string, Set<string>>
-  ): string {
-    if (
-      externalFilePath === externalFilePathRepresentatives.get(externalFilePath)
-    ) {
-      return externalFilePath;
-    }
-    const externalFilePathRep: string = externalFilePathRepresentatives.get(
-      externalFilePath
-    ) as string;
-    const rep1Graphs =
-      externalFilePathToUseCaseGraphs.get(externalFilePathRep) ??
-      new Set<string>();
-    const rep2Graphs =
-      externalFilePathToUseCaseGraphs.get(externalFilePath) ??
-      new Set<string>();
-    externalFilePathToUseCaseGraphs.set(
-      externalFilePathRep,
-      new Set([...rep1Graphs, ...rep2Graphs])
-    );
-    return this.findRep(
-      externalFilePathRep,
-      externalFilePathRepresentatives,
-      externalFilePathToUseCaseGraphs
-    );
-  }
-
-  /**
-   * Given two external file paths, the map of reps and map of external files to their use case graphs, unite
-   * them to have the same rep and unite all of the sets of use case graphs.
-   * @param externalFilePath1 The first external file path to unite.
-   * @param externalFilePath2 The other external file path to unite.
-   * @param externalFilePathRepresentatives The map of external files to their reps.
-   * @param externalFilePathsToUseCaseGraphs The map of external files to the use case graphs they belong to.
-   * @returns void
-   */
-  private unite(
-    externalFilePath1: string,
-    externalFilePath2: string,
-    externalFilePathRepresentatives: Map<string, string>,
-    externalFilePathsToUseCaseGraphs: Map<string, Set<string>>
-  ): void {
-    const rep1 = this.findRep(
-      externalFilePath1,
-      externalFilePathRepresentatives,
-      externalFilePathsToUseCaseGraphs
-    );
-    const rep2 = this.findRep(
-      externalFilePath2,
-      externalFilePathRepresentatives,
-      externalFilePathsToUseCaseGraphs
-    );
-    if (rep1 !== rep2) {
-      externalFilePathRepresentatives.set(rep1, rep2);
-      const rep1Graphs =
-        externalFilePathsToUseCaseGraphs.get(rep1) ?? new Set<string>();
-      const rep2Graphs =
-        externalFilePathsToUseCaseGraphs.get(rep2) ?? new Set<string>();
-      externalFilePathsToUseCaseGraphs.set(
-        rep2,
-        new Set([...rep1Graphs, ...rep2Graphs])
-      );
-    }
-  }
-
-  /**
-   * Given an import path, decide which node this file belongs to.
-   * @param importPath the path to a file.
-   * @returns
+   * Resolve a path to its Clean Architecture node for session projection.
+   * @param importPath Path or import name to classify.
+   * @returns The matching node, or null if the path does not identify one.
    */
   private resolveNode(importPath: string): CleanNode | null {
-    if (!importPath) {
-      console.warn('resolveNode called with undefined/empty importPath');
-      return null;
-    }
-    importPath = importPath.toLowerCase().replace(/_/g, '');
-    if (importPath.includes('viewmodel') || importPath.includes('viewmanager'))
-      return 'viewModel'; // must be verified before 'view'
-    if (importPath.includes('view')) return 'view';
-    if (importPath.includes('database')) return 'database';
-    if (importPath.includes('entity') || importPath.includes('entities'))
-      return 'entities';
-    if (
-      importPath.includes('accessinterface') ||
-      importPath.includes('accessobject')
-    )
-      return 'dataAccessInterface'; // must be verified before 'dataAccess'
-    if (importPath.includes('access')) return 'dataAccess';
-    if (importPath.includes('controller')) return 'controller';
-    if (importPath.includes('presenter')) return 'presenter';
-    // 'InputDataBoundary' / 'OutputDataBoundary' must be checked before
-    // 'inputdata' / 'outputdata', which they also contain
-    if (
-      importPath.includes('inputboundary') ||
-      importPath.includes('inputdataboundary')
-    )
-      return 'inputBoundary';
-    if (importPath.includes('inputdata')) return 'inputData';
-    if (
-      importPath.includes('outputboundary') ||
-      importPath.includes('outputdataboundary')
-    )
-      return 'outputBoundary';
-    if (importPath.includes('outputdata')) return 'outputData';
-    if (importPath.includes('interactor')) return 'useCaseInteractor';
-    return null;
+    return ImportGraphBuilder.resolveNode(importPath);
   }
 
   /**
@@ -451,73 +139,6 @@ export class GraphVerificationInteractor
       return 'applicationBusinessRules';
     if (importPath.includes('outputdata')) return 'applicationBusinessRules';
     if (importPath.includes('interactor')) return 'applicationBusinessRules';
-  }
-
-  /**
-   * Given a raw import path, find the file name (map key) it refers to within
-   * the given file map. Import paths come straight from the source line (still
-   * containing quotes/relative-path segments and a possibly different
-   * extension), so this matches on the file's basename with its extension
-   * stripped rather than requiring an exact key match.
-   * @param nodeType a map from file name to file path.
-   * @param importPath a raw import path.
-   * @returns the matching file name, or undefined if none match.
-   */
-  private resolveImportToFileName(
-    nodeType: Map<string, string>,
-    importPath: string
-  ): string | undefined {
-    const entries = [...nodeType.entries()].sort(
-      (a, b) => b[0].length - a[0].length
-    );
-    for (const [fileName] of entries) {
-      const fileType = fileName.toLowerCase().replace(/\.[^.]+$/, '');
-      if (!fileType) continue;
-      if (importPath.toLowerCase().includes(fileType)) {
-        return fileName;
-      }
-    }
-    return undefined;
-  }
-
-  /**
-   * Find the file an import refers to (internal files first, then external) and
-   * the node that file belongs to.
-   * @param importPath a raw import path.
-   * @returns the matched file name, its path and its node, or null if the import
-   * does not refer to a file that resolves to a node.
-   */
-  private resolveImportTarget(
-    importPath: string
-  ): { fileName: string; filePath: string; node: CleanNode } | null {
-    for (const fileMap of [this.internalFilePaths, this.externalFilePaths]) {
-      const fileName = this.resolveImportToFileName(fileMap, importPath);
-      if (!fileName) continue;
-      const filePath = fileMap.get(fileName) as string;
-      const node = this.resolveNode(filePath);
-      if (node) return { fileName, filePath, node };
-    }
-    return null;
-  }
-
-  /**
-   * Verify that a usecase's outneighbours are allowed by Clean Architecture.
-   */
-  private async verifyOutNeighbours(): Promise<void> {
-    const validMap = await this.cleanArchInfoAccess.getValidOutNeighbours();
-
-    for (const graph of this.useCaseGraphList) {
-      for (const node of Object.keys(validMap) as CleanNode[]) {
-        const actualNeighbours = graph.getNodeNeighbours(node);
-        const validNeighbours = validMap[node];
-
-        for (const neighbour of actualNeighbours) {
-          if (!validNeighbours.includes(neighbour)) {
-            graph.setViolation([node, neighbour]);
-          }
-        }
-      }
-    }
   }
 
   /**
@@ -777,53 +398,5 @@ export class GraphVerificationInteractor
   }
   getCrossUseCaseEdges(): [CleanNode, CleanNode][][] {
     return structuredClone(this.crossUseCaseEdges);
-  }
-
-  private belongsToOtherUseCase(
-    filePath: string,
-    currentName: string
-  ): boolean {
-    return this.useCaseGraphList.some(
-      (g) =>
-        g.getName() !== currentName && this.isInUseCase(filePath, g.getName())
-    );
-  }
-
-  /**
-   * Check whether a file is in a use case's folder, ignoring case, since a
-   * project may write `use_case/Login/` but `interface_adapter/login/`.
-   * @param filePath the path to a file.
-   * @param useCase the name of a use case.
-   * @returns true if the file's use case folder has that name.
-   */
-  private isInUseCase(filePath: string, useCase: string): boolean {
-    return (
-      this.useCaseFolderOf(filePath)?.toLowerCase() === useCase.toLowerCase()
-    );
-  }
-
-  /**
-   * Find the name of the use case folder a file is in: the folder after
-   * `features/<feature>/` when packaging by module, otherwise the folder
-   * after `use_case/` or `interface_adapter/`. The path is read from the
-   * project folder down, so folders above the project are skipped, and the
-   * first match is taken, so a use case may share a name with a layer folder.
-   * @param filePath the path to a file.
-   * @returns the folder name, or undefined if the file is not in one.
-   */
-  private useCaseFolderOf(filePath: string): string | undefined {
-    const fromProject = path.relative(process.cwd(), filePath);
-    const projectPath =
-      fromProject.startsWith('..') || path.isAbsolute(fromProject)
-        ? filePath
-        : fromProject;
-    const allFolders = projectPath.split(/[\\/]/).slice(0, -1);
-    const folders = allFolders.slice(allFolders.indexOf('src') + 1);
-    const featuresIndex = folders.indexOf(this.featuresDirectory);
-    if (featuresIndex !== -1) return folders[featuresIndex + 2];
-    const layerFolderIndex = folders.findIndex((folder) =>
-      this.internalDirectories.includes(folder)
-    );
-    return layerFolderIndex === -1 ? undefined : folders[layerFolderIndex + 1];
   }
 }
