@@ -10,6 +10,7 @@ import type {
   FileStorage,
   NodeStorage,
 } from '../../types/sessionData.js';
+import { ArchitectureRuleVerifier } from './architecture-rule-verifier.js';
 import type { GraphVerificationInputBoundary } from './graphVerificationInputBoundary.js';
 import type { GraphVerificationInputData } from './graphVerificationInputData.js';
 import type { GraphVerificationOutputBoundary } from './graphVerificationOutputBoundary.js';
@@ -27,6 +28,7 @@ export class GraphVerificationInteractor
   private readonly sourceFileDiscovery: SourceFileDiscovery;
   private readonly useCaseGraphBuilder: UseCaseGraphBuilder;
   private readonly importGraphBuilder: ImportGraphBuilder;
+  private readonly architectureRuleVerifier: ArchitectureRuleVerifier;
 
   private crossUseCaseEdges: [CleanNode, CleanNode][][] = [];
   private crossUseCaseFiles = new Set<string>();
@@ -34,7 +36,7 @@ export class GraphVerificationInteractor
 
   constructor(
     private readonly fileAccess: FileAccessInterface,
-    private readonly cleanArchInfoAccess: CleanArchInfoAccessInterface,
+    cleanArchInfoAccess: CleanArchInfoAccessInterface,
     private readonly db: SessionDbAccessInterface,
     private readonly presenter: GraphVerificationOutputBoundary,
     private readonly useCaseGraphList: UseCaseGraph[] = [],
@@ -46,6 +48,9 @@ export class GraphVerificationInteractor
     this.importGraphBuilder = new ImportGraphBuilder(
       fileAccess,
       this.useCaseGraphBuilder
+    );
+    this.architectureRuleVerifier = new ArchitectureRuleVerifier(
+      cleanArchInfoAccess
     );
   }
 
@@ -60,7 +65,7 @@ export class GraphVerificationInteractor
       ...(await this.useCaseGraphBuilder.build(this.internalFilePaths))
     );
     await this.developOutNeighbours();
-    await this.verifyOutNeighbours();
+    await this.architectureRuleVerifier.verify(this.useCaseGraphList);
     await this.populateDatabase();
 
     // Paths are defined as <File Name, File Path>
@@ -134,26 +139,6 @@ export class GraphVerificationInteractor
       return 'applicationBusinessRules';
     if (importPath.includes('outputdata')) return 'applicationBusinessRules';
     if (importPath.includes('interactor')) return 'applicationBusinessRules';
-  }
-
-  /**
-   * Verify that a usecase's outneighbours are allowed by Clean Architecture.
-   */
-  private async verifyOutNeighbours(): Promise<void> {
-    const validMap = await this.cleanArchInfoAccess.getValidOutNeighbours();
-
-    for (const graph of this.useCaseGraphList) {
-      for (const node of Object.keys(validMap) as CleanNode[]) {
-        const actualNeighbours = graph.getNodeNeighbours(node);
-        const validNeighbours = validMap[node];
-
-        for (const neighbour of actualNeighbours) {
-          if (!validNeighbours.includes(neighbour)) {
-            graph.setViolation([node, neighbour]);
-          }
-        }
-      }
-    }
   }
 
   /**
