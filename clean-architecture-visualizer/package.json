@@ -11,6 +11,11 @@
     "codemod:rename": "node codemods/rename.ts"
   },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CA-Visualizer-for-Education/Clean-Architecture-Visualizer.git",
+    "directory": "clean-architecture-visualizer"
+  },
   "bugs": {
     "url": "https://github.com/paulgries/Clean-Architecture-Visualizer/issues"
   },

@@ -5,6 +5,12 @@ on:
     # auto trigger when a new cave version is released
     tags: ['v*']
   workflow_dispatch:
+  # run on PRs that change what cave verify checks, so a broken gate shows up before merge
+  pull_request:
+    paths:
+      - 'clean-architecture-visualizer/src/**'
+      - 'clean-architecture-visualizer/package*.json'
+      - '.github/workflows/release-gate.yml'
 
 jobs:
   verify-samples:
@@ -169,4 +175,51 @@ jobs:
 
           # If we get here, the clean sample behaved correctly
           echo "contract holds: cave reported no entities -> controller dependency in the legal sample"
-          
+
+  # publish to npm only when a version tag is pushed, and after every sample contract above holds
+  publish:
+    needs: verify-samples
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing exchanges this OIDC token for a short-lived publish token,
+      # so the repo stores no npm secret
+      id-token: write
+    defaults:
+      run:
+        working-directory: ./clean-architecture-visualizer
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # trusted publishing needs npm 11.5.1 or later, which node 20 does not ship with
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+          cache-dependency-path: ./clean-architecture-visualizer/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check the tag matches the package version
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          package_version=$(node -p "require('./package.json').version")
+
+          if [ "$tag_version" != "$package_version" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json version $package_version.
+            bump the version in clean-architecture-visualizer/package.json, merge it, then tag that commit as v$package_version."
+            exit 1
+          fi
+
+          echo "publishing clean-architecture-visualizer@$package_version"
+
+      - name: Build the CLI and frontend
+        run: npm run build
+
+      - name: Publish to npm
+        run: npm publish --provenance --access public
