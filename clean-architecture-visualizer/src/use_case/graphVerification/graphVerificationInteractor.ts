@@ -4,7 +4,6 @@ import type { SessionDbAccessInterface } from '../../data_access/sessionDBAccess
 import type { UseCaseGraph } from '../../entity/useCaseGraph.js';
 import type { CleanLayer } from '../../types/clean-layer.js';
 import type { CleanNode } from '../../types/cleanNode.js';
-import type { RelationshipType } from '../../types/relationship.js';
 import type {
   EdgeStorage,
   FileStorage,
@@ -16,6 +15,7 @@ import type { GraphVerificationInputData } from './graphVerificationInputData.js
 import type { GraphVerificationOutputBoundary } from './graphVerificationOutputBoundary.js';
 import { GraphVerificationOutputData } from './graphVerificationOutputData.js';
 import { ImportGraphBuilder } from './import-graph-builder.js';
+import { SessionDataProjector } from './session-data-projector.js';
 import { SourceFileDiscovery } from './source-file-discovery.js';
 import { UseCaseGraphBuilder } from './use-case-graph-builder.js';
 
@@ -29,6 +29,7 @@ export class GraphVerificationInteractor
   private readonly useCaseGraphBuilder: UseCaseGraphBuilder;
   private readonly importGraphBuilder: ImportGraphBuilder;
   private readonly architectureRuleVerifier: ArchitectureRuleVerifier;
+  private readonly sessionDataProjector: SessionDataProjector;
 
   private crossUseCaseEdges: [CleanNode, CleanNode][][] = [];
   private crossUseCaseFiles = new Set<string>();
@@ -52,6 +53,7 @@ export class GraphVerificationInteractor
     this.architectureRuleVerifier = new ArchitectureRuleVerifier(
       cleanArchInfoAccess
     );
+    this.sessionDataProjector = new SessionDataProjector(fileAccess, db);
   }
 
   async execute(inputData: GraphVerificationInputData): Promise<void> {
@@ -66,7 +68,12 @@ export class GraphVerificationInteractor
     );
     await this.developOutNeighbours();
     await this.architectureRuleVerifier.verify(this.useCaseGraphList);
-    await this.populateDatabase();
+    await this.sessionDataProjector.project(
+      this.useCaseGraphList,
+      this.internalFilePaths,
+      this.externalFilePaths,
+      this.crossUseCaseFiles
+    );
 
     // Paths are defined as <File Name, File Path>
     if (formatForCli) {
@@ -102,269 +109,41 @@ export class GraphVerificationInteractor
     this.crossUseCaseFiles = result.crossUseCaseFiles;
   }
 
-  /**
-   * Resolve a path to its Clean Architecture node for session projection.
-   * @param importPath Path or import name to classify.
-   * @returns The matching node, or null if the path does not identify one.
-   */
-  private resolveNode(importPath: string): CleanNode | null {
-    return ImportGraphBuilder.resolveNode(importPath);
+  resolveLayer(importPath: string): CleanLayer | undefined {
+    return this.sessionDataProjector.resolveLayer(importPath);
   }
 
-  /**
-   * Given an import path, decide which layer this directory belongs to.
-   * @param importPath the path to a file.
-   * @returns
-   */
-  private resolveLayer(importPath: string): CleanLayer | undefined {
-    importPath = importPath.toLowerCase().replace(/_/g, '');
-    if (importPath.includes('viewmodel') || importPath.includes('viewmanager'))
-      return 'interfaceAdapters'; // must be verified before 'view'
-    if (importPath.includes('view')) return 'frameworksAndDrivers';
-    if (importPath.includes('database')) return 'frameworksAndDrivers';
-    // if (importPath.includes('entities')) return 'enterpriseBusinessRules';
-    if (importPath.includes('entity') || importPath.includes('entities'))
-      return 'enterpriseBusinessRules';
-    if (
-      importPath.includes('accessinterface') ||
-      importPath.includes('accessobject')
-    )
-      return 'applicationBusinessRules'; // must be verified before 'dataAccess'
-    if (importPath.includes('access')) return 'frameworksAndDrivers';
-    if (importPath.includes('controller')) return 'interfaceAdapters';
-    if (importPath.includes('presenter')) return 'interfaceAdapters';
-    if (importPath.includes('inputboundary')) return 'applicationBusinessRules';
-    if (importPath.includes('inputdata')) return 'applicationBusinessRules';
-    if (importPath.includes('outputboundary'))
-      return 'applicationBusinessRules';
-    if (importPath.includes('outputdata')) return 'applicationBusinessRules';
-    if (importPath.includes('interactor')) return 'applicationBusinessRules';
+  resolveNode(importPath: string): CleanNode | null {
+    return this.sessionDataProjector.resolveNode(importPath);
   }
 
-  /**
-   * Build a list of FileStorage objects from a file path map.
-   * @param fileMap a map of file name to file path.
-   * @returns a list of FileStorage objects.
-   */
-  private buildFileStorageList(fileMap: Map<string, string>): FileStorage[] {
-    const result: FileStorage[] = [];
-
-    for (const [, filePath] of fileMap) {
-      const node = this.resolveNode(filePath);
-      const layer = this.resolveLayer(filePath);
-      if (!node || !layer) continue;
-
-      result.push({
-        filePath,
-        fileType: this.determineFileType(filePath),
-        layer,
-        node,
-      });
-    }
-
-    return result;
+  buildFileStorageList(fileMap: Map<string, string>): FileStorage[] {
+    return this.sessionDataProjector.buildFileStorageList(fileMap);
   }
 
-  /**
-   * Helper function to return the fileType based on the filePath
-   */
-  private determineFileType(
-    filePath: string
-  ): 'java' | 'python' | 'javascript' | 'typescript' | 'unknown' {
-    if (filePath.endsWith('.java')) return 'java';
-    if (filePath.endsWith('.py')) return 'python';
-    if (filePath.endsWith('.js') || filePath.endsWith('.jsx'))
-      return 'javascript';
-    if (filePath.endsWith('.ts') || filePath.endsWith('.tsx'))
-      return 'typescript';
-    return 'unknown';
+  buildNodeStorageList(files: FileStorage[]): NodeStorage[] {
+    return this.sessionDataProjector.buildNodeStorageList(
+      files,
+      this.useCaseGraphList,
+      this.crossUseCaseFiles
+    );
   }
 
-  private buildNodeStorageList(files: FileStorage[]): NodeStorage[] {
-    const result: NodeStorage[] = [];
-    const seenIds = new Set<string>();
-
-    // Go over every use case graph and every one of its files
-    // Add it to the list of nodes
-    for (const uc of this.useCaseGraphList) {
-      // Get all violation nodes
-      // There shouldn't be any violation nodes missing since violation nodes are
-      // derived from violation edges and violation edges come from edges between
-      // nodes that exist in and belong to the graph
-      const violationNodes = new Set<CleanNode>();
-      for (const [from, to] of uc.getViolationEdges()) {
-        violationNodes.add(from);
-        violationNodes.add(to);
-      }
-      const nodeTypesSeen = new Set<CleanNode>();
-      for (const filePath of uc.getFiles().values()) {
-        const nodeType = this.resolveNode(filePath);
-        nodeTypesSeen.add(nodeType as CleanNode);
-        seenIds.add(filePath);
-        // We get the file name and if it is an external file, we add it to list of files to add later
-        // If it doesn't have the external file yet, set it and move on
-        // If it does, we only change it if it doesn't have a violation yet
-        // If an external file is a violation in at least one use case, we will make it a violation everywhere
-        result.push({
-          id: `${filePath}-${uc.getName()}`,
-          filePath: filePath,
-          type: nodeType as CleanNode,
-          layer: this.resolveLayerFromNode(nodeType as CleanNode),
-          status:
-            violationNodes.has(nodeType as CleanNode) ||
-            this.crossUseCaseFiles.has(filePath)
-              ? 'VIOLATION'
-              : 'VALID',
-        });
-      }
-
-      // Make a node storage for all missing nodes
-      // Missing nodes aren't imported and don't import anything
-      // Is it missing if the file exists?
-      // In this case, a missing node is one that just doesn't appear at all.
-      // If a file has no imports/is not imported, it will appear, just have no edges
-      // Consider the idea that if a node has no imports/is not imported, mark it as a violation
-      for (const missingNode of uc.getMissingNodes()) {
-        if (!nodeTypesSeen.has(missingNode)) {
-          result.push({
-            id: `missing-${missingNode}-${uc.getName()}`,
-            type: missingNode,
-            layer: this.resolveLayerFromNode(missingNode),
-            status: 'MISSING',
-          });
-        }
-      }
-    }
-
-    // This is what happens if a file exists, but is not linked to a use case
-    // seenIds contain the file paths. If we have seen a filePath, it must belong
-    // to a use case. If not, then it goes in this loop.
-    for (const file of files) {
-      const id = file.filePath;
-      if (seenIds.has(id)) continue;
-      seenIds.add(id);
-
-      result.push({
-        id,
-        filePath: file.filePath,
-        type: file.node,
-        layer: file.layer,
-        status: 'VALID',
-      });
-    }
-
-    return result;
-  }
-  private relationshipTypeToEdgeType(
-    relationshipType: RelationshipType
-  ): 'DEPENDENCY' | 'IMPLEMENTS' {
-    switch (relationshipType) {
-      case 'implements':
-      case 'extends':
-        return 'IMPLEMENTS';
-      case 'dependency':
-        return 'DEPENDENCY';
-    }
+  buildEdgeStorageList(): EdgeStorage[] {
+    return this.sessionDataProjector.buildEdgeStorageList(this.useCaseGraphList);
   }
 
-  /**
-   * Build a deduplicated list of EdgeStorage objects from all use case graphs.
-   * Edges that appear in a use case's violationEdges are marked INCORRECT_DEPENDENCY,
-   * all others are VALID.
-   */
-  private buildEdgeStorageList(): EdgeStorage[] {
-    const result: EdgeStorage[] = [];
-    const seenEdges = new Map<string, EdgeStorage>();
-
-    for (const uc of this.useCaseGraphList) {
-      const violationSet = new Set<string>(
-        uc.getViolationEdges().map(([from, to]) => `${from}->${to}`)
-      );
-
-      const neighbourMap = uc.getNeighbourMap();
-      for (const [fromNode, neighbours] of Object.entries(neighbourMap) as [
-        CleanNode,
-        CleanNode[],
-      ][]) {
-        for (const toNode of neighbours) {
-          const id = `${fromNode}->${toNode}`;
-          const type = this.relationshipTypeToEdgeType(
-            uc.getEdgeType(fromNode, toNode)
-          );
-
-          // Edges are shared across use cases, so an implements relationship
-          // found in any use case should not be hidden by a plain dependency
-          // found in an earlier one.
-          const seen = seenEdges.get(id);
-          if (seen) {
-            if (type === 'IMPLEMENTS') seen.type = 'IMPLEMENTS';
-            continue;
-          }
-
-          const edge: EdgeStorage = {
-            id,
-            source: fromNode,
-            target: toNode,
-            type,
-            status: violationSet.has(id) ? 'INCORRECT_DEPENDENCY' : 'VALID',
-          };
-          seenEdges.set(id, edge);
-          result.push(edge);
-        }
-      }
-    }
-
-    return result;
+  async populateDatabase(): Promise<void> {
+    await this.projectSessionData();
   }
 
-  /**
-   * Fallback layer resolution by node type, for missing nodes that have no matching file.
-   */
-  private resolveLayerFromNode(node: CleanNode): CleanLayer {
-    switch (node) {
-      case 'controller':
-      case 'presenter':
-      case 'viewModel':
-        return 'interfaceAdapters';
-
-      case 'view':
-      case 'database':
-      case 'dataAccess':
-        return 'frameworksAndDrivers';
-
-      case 'inputBoundary':
-      case 'inputData':
-      case 'outputBoundary':
-      case 'outputData':
-      case 'useCaseInteractor':
-      case 'dataAccessInterface':
-        return 'applicationBusinessRules';
-      case 'entities':
-        return 'enterpriseBusinessRules';
-    }
-  }
-
-  private async populateDatabase(): Promise<void> {
-    const totalUseCases = this.useCaseGraphList.length;
-    let violationCount = 0;
-
-    this.useCaseGraphList.forEach((useCase) => {
-      violationCount += useCase.getViolationCount();
-    });
-
-    const files: FileStorage[] = [
-      ...this.buildFileStorageList(this.internalFilePaths),
-      ...this.buildFileStorageList(this.externalFilePaths),
-    ];
-    const nodes: NodeStorage[] = this.buildNodeStorageList(files);
-    const edges: EdgeStorage[] = this.buildEdgeStorageList();
-
-    this.db.setNumUseCases(totalUseCases);
-    this.db.setNumViolations(violationCount);
-    this.db.setUseCases(this.useCaseGraphList, files);
-    this.db.setNodes(nodes);
-    this.db.setEdges(edges);
-    this.db.setProjectName(await this.fileAccess.getProjectName());
+  async projectSessionData(): Promise<void> {
+    await this.sessionDataProjector.project(
+      this.useCaseGraphList,
+      this.internalFilePaths,
+      this.externalFilePaths,
+      this.crossUseCaseFiles
+    );
   }
 
   private prepareOutput(): void {
