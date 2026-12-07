@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { FileAccessInterface } from '../../../src/data_access/fileAccessInterface.js';
 import { InitModuleProjectInputData } from '../../../src/use_case/initModuleProject/initModuleProjectInputData.js';
@@ -139,11 +140,24 @@ describe('InitModuleProjectInteractor', () => {
     expect(mockOutputData.setOutputData).toHaveBeenCalledWith(false);
   });
 
-  it('Error occurs because src directory does not exist.', async () => {
+  it('creates src when it does not exist', async () => {
     mockFileAccess.getCurrentPath.mockResolvedValue(rootPath);
     mockFileAccess.exists.mockResolvedValue(false);
+    mockFileAccess.bfsFindDir.mockResolvedValue(null);
+    await runInteractor('java');
+    expect(mockFileAccess.createDirectory).toHaveBeenCalledWith(
+      path.join(rootPath, 'src')
+    );
+    expect(mockOutputData.setOutputData).toHaveBeenCalledWith(true);
+  });
+
+  it('refuses to run in a folder that is not empty', async () => {
+    mockFileAccess.getCurrentPath.mockResolvedValue(rootPath);
+    mockFileAccess.listDirectory.mockResolvedValue(['pom.xml']);
     await runInteractor('java');
     expect(mockOutputData.setOutputData).toHaveBeenCalledWith(false);
+    expect(mockOutputData.getError()).toContain('pom.xml');
+    expect(mockFileAccess.createDirectory).not.toHaveBeenCalled();
   });
 
   it('Sets output to false if the file system fails.', async () => {

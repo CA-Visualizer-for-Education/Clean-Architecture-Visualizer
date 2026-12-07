@@ -6,6 +6,8 @@ import type { FileAccessInterface } from '../../../src/data_access/fileAccessInt
 export function makeMockFileAccess(): jest.Mocked<FileAccessInterface> {
   return {
     getUseCases: jest.fn<FileAccessInterface['getUseCases']>(),
+    detectLayout: jest.fn<FileAccessInterface['detectLayout']>(),
+    getFilePathsIn: jest.fn<FileAccessInterface['getFilePathsIn']>(),
     getFilePaths: jest.fn<FileAccessInterface['getFilePaths']>(),
     getAllSourceFiles: jest.fn<FileAccessInterface['getAllSourceFiles']>(),
     getFileImports: jest.fn<FileAccessInterface['getFileImports']>(),
@@ -18,6 +20,10 @@ export function makeMockFileAccess(): jest.Mocked<FileAccessInterface> {
     getSourcePath: jest.fn<FileAccessInterface['getSourcePath']>(),
     bfsFindDir: jest.fn<FileAccessInterface['bfsFindDir']>(),
     exists: jest.fn<FileAccessInterface['exists']>(),
+    // An empty project folder by default, so cave init may run.
+    listDirectory: jest
+      .fn<FileAccessInterface['listDirectory']>()
+      .mockResolvedValue([]),
     createFile: jest.fn<FileAccessInterface['createFile']>(),
   };
 }

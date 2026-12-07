@@ -9,7 +9,10 @@ export type ViolationEntry = {
 };
 
 export type FileContext = {
+  /** Basename of the offending file (kept for the web frontend). */
   file: string;
+  /** Path of the offending file, relative to the analysed project root. */
+  path?: string;
   line_number?: number;
   snippet?: string;
 };

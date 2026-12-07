@@ -39,9 +39,13 @@ src/
     └── java/
 ```
 
-Run this first in your project folder. Cave will scaffold the recommended folder layout so you can start developing! These folders will not immediately be tracked by git as they are empty.
+Run this first, in a new, empty project folder. Cave will scaffold the recommended folder layout so you can start developing! These folders will not immediately be tracked by git as they are empty.
+
+`cave init` and `cave module_init` only run in an empty folder, so they never mix the template into existing code. Hidden files and folders (such as `.git` or `.vscode`) and an empty `src` folder are fine; `src` is created if it doesn't exist.
 
 ---
+
+> **Limitation:** there is no `init` for projects packaged by use case (one folder per use case, each with its own `use_case/` folder, as in the course's `CAWithBuilder` example). `cave init` always creates the layered layout (`use_case/`, `interface_adapter/`, ...), and `cave module_init` the module layout. To start a by-use-case project, create the first use case folder by hand, or copy an example project; once one `use_case/` folder holds files, `cave usecase --group` and `cave verify` recognise the layout.
 
 ### `cave module_init <language>`
 
@@ -66,9 +70,32 @@ src/
     └── java/
 ```
 
-Run this first in your project folder. Cave will scaffold the recommended folder layout so you can start developing! These folders will not immediately be tracked by git as they are empty.
+Run this first, in a new, empty project folder. Cave will scaffold the recommended folder layout so you can start developing! These folders will not immediately be tracked by git as they are empty.
 
 ---
+
+### `cave usecase <usecasename> --group <folder>` (projects packaged by use case)
+
+In a project packaged by use case, `cave usecase` creates one folder for the use case instead, named in snake_case. `--group` is the folder to put it in, relative to the source root (e.g. `account`); leave it out for the top level.
+
+```
+cave usecase DeleteAccount --group account
+```
+
+```
+account/
+└── delete_account/
+    ├── DeleteAccountController.java
+    ├── DeleteAccountPresenter.java
+    └── use_case/
+        ├── DeleteAccountInputBoundary.java
+        ├── DeleteAccountInputData.java
+        ├── DeleteAccountUseCaseInteractor.java
+        ├── DeleteAccountOutputData.java
+        └── DeleteAccountOutputBoundary.java
+```
+
+The project is recognised as packaged by use case only once some `use_case/` folder already holds files (see the limitation under `cave init`). In a new, empty project `cave usecase` uses the layered layout.
 
 ### `cave usecase <usecasename>`
 

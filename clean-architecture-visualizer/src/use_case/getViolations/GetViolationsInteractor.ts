@@ -1,3 +1,5 @@
+import path from 'node:path';
+import type { CleanArchInfoAccessInterface } from '../../data_access/cleanArchInfoAccessInterface.js';
 import type { FileAccessInterface } from '../../data_access/fileAccessInterface.js';
 import type { SessionDbAccessInterface } from '../../data_access/sessionDBAccessInterface.js';
 import type { CleanNode } from '../../types/cleanNode.js';
@@ -13,7 +15,8 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
   constructor(
     private readonly db: SessionDbAccessInterface,
     private readonly fileAccess: FileAccessInterface,
-    private readonly outputData: GetViolationsOutputData
+    private readonly outputData: GetViolationsOutputData,
+    private readonly cleanArchInfo?: CleanArchInfoAccessInterface
   ) {}
 
   async execute(inputData: GetViolationsInputData): Promise<void> {
@@ -21,6 +24,9 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
 
     const useCase = this.db.getUseCaseById(useCaseId);
     if (!useCase) return undefined;
+    const validOutNeighbours = this.cleanArchInfo
+      ? await this.cleanArchInfo.getValidOutNeighbours()
+      : undefined;
     const violations: ViolationEntry[] = await Promise.all(
       useCase.violationEdges.map(async ([from, to], index) => {
         const edgeId = `${from}->${to}`;
@@ -40,7 +46,12 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
         return {
           id: `v-${index}`,
           type: 'INCORRECT_DEPENDENCY',
-          message: '',
+          message: buildViolationMessage(
+            from,
+            to,
+            validOutNeighbours?.[from],
+            fileContext?.file
+          ),
           suggestion: '',
           related_node_ids: relatedNodeIds,
           related_edge_id: edgeId,
@@ -69,8 +80,8 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
         (n) =>
           (n.type === from || n.type === to) &&
           n.filePath !== undefined &&
-          ((n.filePath.split('/').length > 0
-            ? fileKeySet.has(n.filePath.split('/').at(-1) as string) &&
+          ((n.filePath.split(/[\\/]/).length > 0
+            ? fileKeySet.has(n.filePath.split(/[\\/]/).at(-1) as string) &&
               this.findNodeContainsUseCase(n.id, useCaseName)
             : false) ||
             (fileKeySet.has(n.filePath) &&
@@ -97,8 +108,8 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
         (n) =>
           n.type === from &&
           n.filePath !== undefined &&
-          ((n.filePath.split('/').length > 0
-            ? fileKeySet.has(n.filePath.split('/').at(-1) as string) &&
+          ((n.filePath.split(/[\\/]/).length > 0
+            ? fileKeySet.has(n.filePath.split(/[\\/]/).at(-1) as string) &&
               this.findNodeContainsUseCase(n.id, useCaseName)
             : false) ||
             (fileKeySet.has(n.filePath) &&
@@ -107,7 +118,7 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
 
     if (!matchingNodes) return undefined;
     for (const matchingNode of matchingNodes) {
-      const fileName = matchingNode.filePath?.split('/').at(-1);
+      const fileName = matchingNode.filePath?.split(/[\\/]/).at(-1);
       if (!fileName) return undefined;
       const [snippet, lineNumber] = await Promise.all([
         this.fileAccess.getFileSnippet(matchingNode.filePath as string, to),
@@ -117,6 +128,10 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
       if (snippet && lineNumber) {
         return {
           file: fileName,
+          path: path
+            .relative(process.cwd(), matchingNode.filePath as string)
+            .split(path.sep)
+            .join('/'),
           ...(snippet && { snippet }),
           ...(lineNumber && { line_number: lineNumber }),
         };
@@ -140,4 +155,53 @@ export class GetViolationsInteractor implements GetViolationsInputBoundary {
       .slice(nodeId.length - useCaseName.length)
       .includes(useCaseName);
   }
+}
+
+/**
+ * Turns a camelCase clean node name into plain words,
+ * e.g. "useCaseInteractor" -> "use case interactor".
+ */
+function describeNode(node: CleanNode): string {
+  return node.replace(/([A-Z])/g, ' $1').toLowerCase();
+}
+
+/** Adds an indefinite article ("a"/"an"), except for the plural "entities". */
+function withArticle(node: CleanNode): string {
+  const words = describeNode(node);
+  if (node === 'entities') return words;
+  // "use" sounds like "you", so it takes "a" ("a use case interactor").
+  return /^[aeio]/.test(words) ? `an ${words}` : `a ${words}`;
+}
+
+function joinWithOr(items: string[]): string {
+  if (items.length <= 1) return items.join('');
+  return `${items.slice(0, -1).join(', ')} or ${items.at(-1)}`;
+}
+
+/**
+ * Builds a student-facing explanation of an incorrect dependency, e.g.
+ * "EnrollStudentController (controller) depends on entities. In Clean
+ * Architecture, a controller may only depend on input data or input boundary."
+ * @param from the node type that owns the offending import.
+ * @param to the node type it should not depend on.
+ * @param allowed the node types `from` may depend on, if known.
+ * @param fileName the offending file's name, if known.
+ */
+export function buildViolationMessage(
+  from: CleanNode,
+  to: CleanNode,
+  allowed?: CleanNode[],
+  fileName?: string
+): string {
+  const className = fileName?.split('.').at(0);
+  const subject = className
+    ? `${className} (${describeNode(from)})`
+    : describeNode(from).replace(/^./, (c) => c.toUpperCase());
+  const problem = `${subject} depends on ${describeNode(to)}.`;
+  if (!allowed) return problem;
+  const rule =
+    allowed.length === 0
+      ? `In Clean Architecture, ${withArticle(from)} must not depend on any other Clean Architecture component.`
+      : `In Clean Architecture, ${withArticle(from)} may only depend on ${joinWithOr(allowed.map(describeNode))}.`;
+  return `${problem} ${rule}`;
 }

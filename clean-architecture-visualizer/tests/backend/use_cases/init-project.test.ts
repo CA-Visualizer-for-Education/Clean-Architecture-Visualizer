@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { FileAccessInterface } from '../../../src/data_access/fileAccessInterface.js';
 import { InitProjectInputData } from '../../../src/use_case/initProject/initProjectInputData.js';
@@ -208,11 +209,46 @@ describe('InitProjectInteractor', () => {
     expect(mockFileAccess.createDirectory).not.toHaveBeenCalled();
   });
 
-  it('Error occurs because src directory does not exist.', async () => {
+  it('creates src when it does not exist', async () => {
     mockFileAccess.getCurrentPath.mockResolvedValue(rootPath);
     mockFileAccess.exists.mockResolvedValue(false);
+    mockFileAccess.bfsFindDir.mockResolvedValue(null);
+    await runInteractor('java');
+    expect(mockFileAccess.createDirectory).toHaveBeenCalledWith(
+      path.join(rootPath, 'src')
+    );
+    expect(mockOutputData.setOutputData).toHaveBeenCalledWith(true);
+  });
+
+  it('refuses to run in a folder that is not empty', async () => {
+    mockFileAccess.getCurrentPath.mockResolvedValue(rootPath);
+    mockFileAccess.listDirectory.mockResolvedValue(['.git', 'README.md']);
     await runInteractor('java');
     expect(mockOutputData.setOutputData).toHaveBeenCalledWith(false);
+    expect(mockOutputData.getError()).toContain('README.md');
+    expect(mockFileAccess.createDirectory).not.toHaveBeenCalled();
+  });
+
+  it('refuses to run when src is not empty', async () => {
+    mockFileAccess.getCurrentPath.mockResolvedValue(rootPath);
+    mockFileAccess.listDirectory.mockImplementation(async (dir) =>
+      dir === rootPath ? ['src'] : ['Main.java']
+    );
+    await runInteractor('java');
+    expect(mockOutputData.getError()).toContain('src/Main.java');
+    expect(mockFileAccess.createDirectory).not.toHaveBeenCalled();
+  });
+
+  it('runs when the folder holds only hidden entries and an empty src', async () => {
+    mockFileAccess.getCurrentPath.mockResolvedValue(rootPath);
+    mockFileAccess.exists.mockResolvedValue(true);
+    mockFileAccess.bfsFindDir.mockResolvedValue(null);
+    mockFileAccess.listDirectory.mockImplementation(async (dir) =>
+      dir === rootPath ? ['.git', '.vscode', 'src'] : ['.DS_Store']
+    );
+    await runInteractor('java');
+    expect(mockOutputData.setOutputData).toHaveBeenCalledWith(true);
+    expect(mockOutputData.getError()).toBeNull();
   });
 
   it('Error occurs because programming language is invalid..', async () => {

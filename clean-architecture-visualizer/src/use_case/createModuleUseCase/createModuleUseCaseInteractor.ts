@@ -99,7 +99,8 @@ export class CreateModuleUseCaseInteractor
     const createFile = async (dir: string, suffix: string) => {
       const fileName = `${usecase}${suffix}.${extension}`;
       const fullPath = path.join(dir, fileName);
-      return await this.fileAccess.createFile(fullPath);
+      await this.fileAccess.createFile(fullPath);
+      this.outputData.addFile(fullPath);
     };
 
     const ucFiles = [

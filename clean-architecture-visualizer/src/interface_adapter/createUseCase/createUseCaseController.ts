@@ -4,8 +4,8 @@ import { CreateUseCaseInputData } from '../../use_case/createUseCase/createUseCa
 export class CreateUseCaseController {
   constructor(private readonly inputBoundary: CreateUseCaseInputBoundary) {}
 
-  async execute(useCaseName: string): Promise<void> {
-    const inputData = new CreateUseCaseInputData(useCaseName);
+  async execute(useCaseName: string, group = ''): Promise<void> {
+    const inputData = new CreateUseCaseInputData(useCaseName, group);
     await this.inputBoundary.execute(inputData);
   }
 }

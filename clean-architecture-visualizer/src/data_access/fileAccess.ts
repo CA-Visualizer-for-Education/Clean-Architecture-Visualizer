@@ -1,6 +1,10 @@
 import type { Dirent } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import type {
+  ProjectLayout,
+  UseCaseLocation,
+} from '../types/project-layout.js';
 import type { Relationship, RelationshipType } from '../types/relationship.js';
 import { globalDependencyRegistry } from './dependency-registry.js';
 import type { FileAccessInterface } from './fileAccessInterface.js';
@@ -46,6 +50,124 @@ export class FileAccess implements FileAccessInterface {
     });
 
     return useCases.filter((e) => e.isDirectory()).map((e) => e.name);
+  }
+
+  /**
+   * Work out how the project is packaged (see docs/use-case-layout-decisions.md, B5–B11).
+   * Order: a features/ folder means module; otherwise a use_case/ folder that directly
+   * contains files means by use case; otherwise layered.
+   * Use cases and shared folders are only filled in for the by-use-case layout.
+   */
+  async detectLayout(): Promise<ProjectLayout> {
+    const currPath = process.cwd();
+    const empty = { useCases: [], externalDirs: [] };
+
+    const srcPath = await this.bfsFindDir(currPath, 'src');
+    if (!srcPath) return { kind: 'none', ...empty };
+
+    if (await this.bfsFindDir(currPath, 'features')) {
+      return { kind: 'module', srcPath, ...empty };
+    }
+
+    // Every folder (under src) that directly holds a use_case/ folder, and whether
+    // any of those use_case/ folders holds source files directly.
+    const parents: string[] = [];
+    let useCaseHoldsFiles = false;
+    const queue: string[] = [srcPath];
+    for (let dir = queue.shift(); dir !== undefined; dir = queue.shift()) {
+      const entries = await this.readDirSafe(dir);
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        if (FileAccess.ignoredDirNames.has(entry.name)) continue;
+        if (entry.name.startsWith('.')) continue;
+        if (FileAccess.testDirNames.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.name === 'use_case') {
+          parents.push(dir);
+          const inner = await this.readDirSafe(full);
+          if (inner.some((e) => e.isFile())) useCaseHoldsFiles = true;
+          continue; // don't search inside a use case's business rules
+        }
+        queue.push(full);
+      }
+    }
+
+    if (!useCaseHoldsFiles) return { kind: 'layered', srcPath, ...empty };
+
+    // A layered use_case/ at the source root is not a use case folder; mixed
+    // layouts are not merged (B7).
+    const sourceRoot = await this.findSourceRoot(srcPath);
+    const useCaseDirs = parents.filter(
+      (p) => p !== srcPath && p !== sourceRoot
+    );
+
+    const useCases = this.nameUseCases(useCaseDirs, sourceRoot);
+
+    const externalDirs: string[] = [];
+    for (const entry of await this.readDirSafe(sourceRoot)) {
+      if (!entry.isDirectory() || entry.name === 'app') continue;
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(sourceRoot, entry.name);
+      const holdsUseCase = useCaseDirs.some(
+        (d) => d === full || d.startsWith(full + path.sep)
+      );
+      if (!holdsUseCase) externalDirs.push(full);
+    }
+
+    return { kind: 'byUseCase', srcPath, sourceRoot, useCases, externalDirs };
+  }
+
+  /**
+   * Descend from src while a folder holds nothing but a single sub-folder
+   * (src/main/java → java). That folder's children are the top-level groups.
+   */
+  private async findSourceRoot(srcPath: string): Promise<string> {
+    let dir = srcPath;
+    for (;;) {
+      const entries = (await this.readDirSafe(dir)).filter(
+        (e) =>
+          !e.name.startsWith('.') &&
+          !(e.isDirectory() && FileAccess.testDirNames.has(e.name))
+      );
+      const dirs = entries.filter((e) => e.isDirectory());
+      if (dirs.length !== 1 || entries.length !== 1) return dir;
+      if (dirs[0].name === 'use_case') return dir;
+      dir = path.join(dir, dirs[0].name);
+    }
+  }
+
+  /** Name each use case by its folder; add the group path only on a collision (B11). */
+  private nameUseCases(dirs: string[], sourceRoot: string): UseCaseLocation[] {
+    const counts = new Map<string, number>();
+    for (const d of dirs) {
+      const base = path.basename(d);
+      counts.set(base, (counts.get(base) ?? 0) + 1);
+    }
+    return dirs
+      .map((dir) => {
+        const base = path.basename(dir);
+        const name =
+          (counts.get(base) ?? 0) > 1
+            ? path.relative(sourceRoot, dir).split(path.sep).join('/')
+            : base;
+        return { name, dir };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private async readDirSafe(dir: string): Promise<Dirent[]> {
+    try {
+      return (await fs.readdir(dir, { withFileTypes: true })) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Collect every file under an absolute directory path into paths (<file name, path>).
+   */
+  async getFilePathsIn(dir: string, paths: Map<string, string>): Promise<void> {
+    await this.collectFiles(dir, paths);
   }
 
   /**
@@ -129,6 +251,8 @@ export class FileAccess implements FileAccessInterface {
    * @returns the path to highest in depth src directory.
    */
   private static readonly ignoredDirNames = new Set(['node_modules', '.git']);
+  // Test sources (src/test/java/...) mirror the main tree; they are not use cases.
+  private static readonly testDirNames = new Set(['test', 'tests']);
 
   async bfsFindDir(curr: string, target: string): Promise<string | null> {
     const queue: string[] = [curr];
@@ -512,6 +636,15 @@ export class FileAccess implements FileAccessInterface {
    * Check whether a file/directory at path exists or not.
    * @param path the path of the file to be checked
    */
+  /** Names of the entries in a folder, or [] if it does not exist. */
+  async listDirectory(dirPath: string): Promise<string[]> {
+    try {
+      return await fs.readdir(dirPath);
+    } catch {
+      return [];
+    }
+  }
+
   async exists(path: string): Promise<boolean> {
     try {
       await fs.access(path);

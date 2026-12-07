@@ -2,6 +2,16 @@ export class CreateModuleUseCaseOutputData {
   private error: string | null = null;
   private feature = '';
   private usecase = '';
+  private files: string[] = [];
+
+  addFile(filePath: string): void {
+    this.files.push(filePath);
+  }
+
+  /** Paths of the files created for the use case, in creation order. */
+  getFiles(): string[] {
+    return [...this.files];
+  }
 
   setFeature(feature: string): void {
     this.feature = feature;
