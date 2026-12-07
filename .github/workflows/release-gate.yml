@@ -114,7 +114,6 @@ jobs:
             exit 1
           fi
 
-          # cave verify exits 0 even when it finds violations, so look for its violation marker.
           if grep -q '✗' <<< "$out"; then
             echo "did not expect any violations. clean-standard follows Clean Architecture,
             so every line above marked with ✗ is a false positive in dependency detection or in the allowed-edge rules."

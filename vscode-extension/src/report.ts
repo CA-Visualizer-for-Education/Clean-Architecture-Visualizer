@@ -64,14 +64,10 @@ export function parseReport(stdout: string): VerifyReport {
   return report as VerifyReport;
 }
 
-/** One warning anchored to a whole line (the engine gives no column). */
 export type PlannedDiagnostic = {
-  /** Absolute path of the file to put the squiggle in. */
   absolutePath: string;
-  /** 0-based line index, as VSCode expects. */
   line: number;
   message: string;
-  /** Shown in the Problems panel next to the message, e.g. "entities → controller". */
   code: string;
 };
 
@@ -81,7 +77,6 @@ export type ReportPlan =
   | {
       kind: 'violations';
       diagnostics: PlannedDiagnostic[];
-      /** Violations with no file/line: summarised, never a phantom squiggle. */
       unlocated: Violation[];
     };
 
@@ -127,7 +122,6 @@ export function planReport(
   return { kind: 'violations', diagnostics, unlocated };
 }
 
-/** One line per unlocated violation, for the output channel. */
 export function describeUnlocated(v: Violation): string {
   return `[${v.use_case}] ${fallbackMessage(v)}`;
 }

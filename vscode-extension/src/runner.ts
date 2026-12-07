@@ -1,6 +1,3 @@
-// Spawns the bundled CAVE engine (`cave verify --json` by default).
-// No `vscode` import, so it can be unit tested with Jest.
-
 import { spawn } from 'node:child_process';
 import * as path from 'node:path';
 
@@ -11,21 +8,13 @@ export type RunResult = {
 };
 
 export type RunOptions = {
-  /** Absolute path of the engine entry script inside the extension. */
   enginePath: string;
-  /** Directory to analyse; the engine scans its cwd. */
   projectRoot: string;
-  /** CLI arguments for the engine. Defaults to `verify --json`. */
   args?: string[];
-  /** Node binary. Inside VSCode this is the Electron binary (see env below). */
   nodePath?: string;
   timeoutMs?: number;
 };
 
-/**
- * Resolve the folder to analyse: the `cave.projectRoot` setting (absolute,
- * or relative to the workspace folder) or the workspace folder itself.
- */
 export function resolveProjectRoot(
   workspaceRoot: string,
   setting: string | undefined
@@ -35,7 +24,6 @@ export function resolveProjectRoot(
   return path.resolve(workspaceRoot, trimmed);
 }
 
-/** Run the engine once and collect its output. Rejects only if it can't start or times out. */
 export function runEngine(options: RunOptions): Promise<RunResult> {
   const {
     enginePath,
@@ -48,7 +36,6 @@ export function runEngine(options: RunOptions): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(nodePath, [enginePath, ...args], {
       cwd: projectRoot,
-      // VSCode's process.execPath is Electron; this makes it behave as plain Node.
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });

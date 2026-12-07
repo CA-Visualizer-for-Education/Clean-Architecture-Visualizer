@@ -67,7 +67,7 @@ program
   )
   .option(
     '--json',
-    'Print a machine-readable violation report to stdout (used by the VSCode extension)',
+    'Print a machine-readable violation report to stdout',
     false
   )
   .action(async (options) => {
@@ -75,9 +75,7 @@ program
       await app.runCliGraphVerification();
       return;
     }
-    // stdout must contain only the JSON report, but the engine logs progress
-    // messages (e.g. "Directory views not found") with console.log.
-    // Send those to stderr instead.
+    
     console.log = (...args: unknown[]) => console.error(...args);
     try {
       const report = await app.runJsonVerification();

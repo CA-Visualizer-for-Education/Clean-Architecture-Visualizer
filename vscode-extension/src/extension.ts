@@ -233,7 +233,6 @@ async function startWebsite(context: vscode.ExtensionContext): Promise<void> {
         })
     );
     visualizer = started;
-    // The engine opens the browser itself; this notification is the way back to it.
     offerVisualizer(started, `The CAVE website is running at ${started.url}.`);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
@@ -263,7 +262,6 @@ async function pickWorkspaceFolder(): Promise<
 > {
   const folders = vscode.workspace.workspaceFolders ?? [];
   if (folders.length <= 1) return folders[0];
-  // Prefer the folder of the active editor in a multi-root workspace.
   const activeUri = vscode.window.activeTextEditor?.document.uri;
   const active = activeUri && vscode.workspace.getWorkspaceFolder(activeUri);
   return active ?? vscode.window.showWorkspaceFolderPick();
@@ -311,7 +309,6 @@ async function verify(context: vscode.ExtensionContext): Promise<void> {
 }
 
 function show(plan: ReportPlan): void {
-  // Each run replaces the previous run's results.
   diagnostics.clear();
 
   if (plan.kind === 'clean') {
@@ -335,9 +332,7 @@ function show(plan: ReportPlan): void {
   const byFile = new Map<string, vscode.Diagnostic[]>();
   for (const d of plan.diagnostics) {
     const diagnostic = new vscode.Diagnostic(
-      // Whole line: the engine reports a line number but no column.
       new vscode.Range(d.line, 0, d.line, Number.MAX_SAFE_INTEGER),
-      // Prefix so students know the extension flagged it, not the compiler.
       `Clean Architecture Violation: ${d.message}`,
       vscode.DiagnosticSeverity.Warning
     );
