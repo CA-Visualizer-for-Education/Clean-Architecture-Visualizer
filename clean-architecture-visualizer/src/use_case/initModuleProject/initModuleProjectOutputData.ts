@@ -7,4 +7,15 @@ export class InitModuleProjectOutputData {
   getOutputData(): boolean {
     return this.apiOutputData ? this.apiOutputData : false;
   }
+
+  private error: string | null = null;
+
+  // Why initialization failed, or null when it succeeded.
+  setError(error: string): void {
+    this.error = error;
+  }
+
+  getError(): string | null {
+    return this.error;
+  }
 }

@@ -1,0 +1,75 @@
+{
+  "name": "clean-architecture-visualizer",
+  "displayName": "CAVE: Clean Architecture Visualizer for Education",
+  "description": "Check that your project follows Clean Architecture.",
+  "version": "0.1.1",
+  "publisher": "UniversityOfToronto",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/CA-Visualizer-for-Education/Clean-Architecture-Visualizer.git",
+    "directory": "vscode-extension"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Linters",
+    "Education"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "cave.verify",
+        "title": "Verify Clean Architecture",
+        "category": "CAVE"
+      },
+      {
+        "command": "cave.startWebsite",
+        "title": "Start Website",
+        "category": "CAVE"
+      },
+      {
+        "command": "cave.stopWebsite",
+        "title": "Stop Website",
+        "category": "CAVE"
+      },
+      {
+        "command": "cave.addUseCase",
+        "title": "Add Use Case",
+        "category": "CAVE"
+      }
+    ],
+    "configuration": {
+      "title": "CAVE",
+      "properties": {
+        "cave.projectRoot": {
+          "type": "string",
+          "default": "",
+          "scope": "resource",
+          "markdownDescription": "Folder to analyse, absolute or relative to the workspace folder. Leave empty to analyse the workspace folder itself."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "jest",
+    "package": "npm run build && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/jest": "^30.0.0",
+    "@types/node": "^20.0.0",
+    "@types/vscode": "~1.85.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.25.0",
+    "jest": "^30.2.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "^5.9.3"
+  }
+}

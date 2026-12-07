@@ -65,13 +65,16 @@ describe('CreateUseCaseInteractor', () => {
 
     // Verify key files were created
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserInputBoundary.java')
+      expect.stringContaining('LoginUserInputBoundary.java'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserUseCaseInteractor.java')
+      expect.stringContaining('LoginUserUseCaseInteractor.java'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserController.java')
+      expect.stringContaining('LoginUserController.java'),
+      expect.any(String)
     );
 
     // Verify success signal
@@ -102,13 +105,16 @@ describe('CreateUseCaseInteractor', () => {
 
     // Verify key files were created
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserInputBoundary.py')
+      expect.stringContaining('LoginUserInputBoundary.py'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserUseCaseInteractor.py')
+      expect.stringContaining('LoginUserUseCaseInteractor.py'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserController.py')
+      expect.stringContaining('LoginUserController.py'),
+      expect.any(String)
     );
 
     // Verify success signal
@@ -142,13 +148,16 @@ describe('CreateUseCaseInteractor', () => {
 
     // Verify key files were created
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserInputBoundary.js')
+      expect.stringContaining('LoginUserInputBoundary.js'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserUseCaseInteractor.js')
+      expect.stringContaining('LoginUserUseCaseInteractor.js'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserController.js')
+      expect.stringContaining('LoginUserController.js'),
+      expect.any(String)
     );
 
     // Verify success signal
@@ -183,19 +192,96 @@ describe('CreateUseCaseInteractor', () => {
 
     // Verify key files were created
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserInputBoundary.ts')
+      expect.stringContaining('LoginUserInputBoundary.ts'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserUseCaseInteractor.ts')
+      expect.stringContaining('LoginUserUseCaseInteractor.ts'),
+      expect.any(String)
     );
     expect(mockFileAccess.createFile).toHaveBeenCalledWith(
-      expect.stringContaining('LoginUserController.ts')
+      expect.stringContaining('LoginUserController.ts'),
+      expect.any(String)
     );
 
     // Verify success signal
     expect(outputData.getUseCase()).toBe('LoginUser');
     expect(mockPresenter.execute).toHaveBeenCalledTimes(1);
     expect(outputData.getError()).toBeNull();
+  });
+
+  it('records the paths of every created file in the output data', async () => {
+    // Arrange
+    mockFileAccess.getCurrentPath.mockResolvedValue('/root');
+    mockFileAccess.bfsFindDir.mockImplementation(async (_path, dirName) =>
+      dirName === 'python' ? null : `/root/src/${dirName}`
+    );
+
+    // Act
+    await runInteractor('LoginUser');
+
+    // Assert
+    expect(outputData.getFiles()).toEqual([
+      '/root/src/use_case/LoginUser/LoginUserInputBoundary.java',
+      '/root/src/use_case/LoginUser/LoginUserInputData.java',
+      '/root/src/use_case/LoginUser/LoginUserUseCaseInteractor.java',
+      '/root/src/use_case/LoginUser/LoginUserOutputData.java',
+      '/root/src/use_case/LoginUser/LoginUserOutputBoundary.java',
+      '/root/src/interface_adapter/LoginUser/LoginUserController.java',
+      '/root/src/interface_adapter/LoginUser/LoginUserPresenter.java',
+    ]);
+  });
+
+  it('fills the files with starter code using packages relative to the source root', async () => {
+    // Arrange: src/main/java/{use_case, interface_adapter}
+    mockFileAccess.getCurrentPath.mockResolvedValue('/root');
+    mockFileAccess.bfsFindDir.mockImplementation(async (_path, dirName) => {
+      if (dirName === 'python') return null;
+      if (dirName === 'java') return '/root/src/main/java';
+      return `/root/src/main/java/${dirName}`;
+    });
+
+    // Act
+    await runInteractor('LoginUser');
+
+    // Assert
+    const contents = new Map(
+      mockFileAccess.createFile.mock.calls.map(
+        ([p, c]) => [p as string, c as string] as const
+      )
+    );
+    const controller = contents.get(
+      '/root/src/main/java/interface_adapter/LoginUser/LoginUserController.java'
+    );
+    expect(controller).toContain('package interface_adapter.LoginUser;');
+    expect(controller).toContain(
+      'import use_case.LoginUser.LoginUserInputBoundary;'
+    );
+    expect(controller).toContain('public class LoginUserController');
+    const interactor = contents.get(
+      '/root/src/main/java/use_case/LoginUser/LoginUserUseCaseInteractor.java'
+    );
+    expect(interactor).toContain('package use_case.LoginUser;');
+    expect(interactor).toContain(
+      'public class LoginUserUseCaseInteractor implements LoginUserInputBoundary'
+    );
+    expect(interactor).not.toContain('import ');
+  });
+
+  it('records no files when creation fails', async () => {
+    // Arrange
+    mockFileAccess.getCurrentPath.mockResolvedValue('/root');
+    mockFileAccess.bfsFindDir.mockResolvedValueOnce('/root/src/python');
+    mockFileAccess.bfsFindDir.mockImplementation(
+      async (_path, dirName) => `/root/src/${dirName}`
+    );
+    mockFileAccess.exists.mockResolvedValue(true);
+
+    // Act
+    await runInteractor('Test');
+
+    // Assert
+    expect(outputData.getFiles()).toEqual([]);
   });
 
   it('fails and sets output data to false if directories are not found', async () => {

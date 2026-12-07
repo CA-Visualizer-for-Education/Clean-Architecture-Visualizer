@@ -14,6 +14,7 @@ import { SessionDbAccess } from '../../../src/data_access/sessionDBAccess.js';
 import { UseCaseGraph } from '../../../src/entity/useCaseGraph.js';
 import { GraphVerificationPresenter } from '../../../src/interface_adapter/graphVerification/graphVerificationPresenter.js';
 import type { CleanNode } from '../../../src/types/cleanNode.js';
+import type { ProjectLayout } from '../../../src/types/project-layout.js';
 import type { Relationship } from '../../../src/types/relationship.js';
 import { GraphVerificationInteractor } from '../../../src/use_case/graphVerification/graphVerificationInteractor.js';
 import { GraphVerificationOutputData } from '../../../src/use_case/graphVerification/graphVerificationOutputData.js';
@@ -406,6 +407,13 @@ class MockFileAccess implements FileAccessInterface {
   async getUseCases(): Promise<string[]> {
     return [];
   }
+  async detectLayout(): Promise<ProjectLayout> {
+    return { kind: 'layered', useCases: [], externalDirs: [] };
+  }
+  async getFilePathsIn(): Promise<void> {}
+  async listDirectory(): Promise<string[]> {
+    return [];
+  }
   async getFilePaths(node: string, paths: Map<string, string>): Promise<void> {
     if (node === 'use_case') {
       this.internalFilePaths.forEach((path, fileName) => {
@@ -457,7 +465,7 @@ class MockFileAccess implements FileAccessInterface {
   }
 }
 
-describe('Imports across use cases are caught and seperate from normal violations', () => {
+describe('Imports across use cases are allowed and checked by the Dependency Rule only', () => {
   const fileMockContents = new Map<string, Relationship[]>();
   const fileMockPaths = new Map<string, string>();
 
@@ -580,14 +588,14 @@ describe('Imports across use cases are caught and seperate from normal violation
     Array<[[CleanNode, CleanNode]] | []>,
   ][] = [
     [
-      'Cross use case imports are violations even if otherwise CA valid',
+      'Cross use case imports are not flagged when CA valid',
       externalInOrder,
-      [[], [['useCaseInteractor', 'outputData']]],
+      [[], []],
     ],
     [
-      'Cross use case imports are violations tracked when not CA valid',
+      'Cross use case imports are not flagged for crossing use cases even when not CA valid',
       externalOutOfOrder,
-      [[], [['outputData', 'useCaseInteractor']]],
+      [[], []],
     ],
     [
       'Imports within the same use case are not tracked as cross use case violations',
@@ -1052,7 +1060,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
     }
   });
 
-  it('Assigns the origin of cross use case edge as violation, but not the imported file when packaging by layer.', async () => {
+  it('Does not flag a CA-valid import from another use case when packaging by layer.', async () => {
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
@@ -1098,15 +1106,8 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
     );
 
     await (interactor as any).verifyOutNeighbours();
-    expect((interactor as any).crossUseCaseEdges).toContainEqual([
-      ['controller', 'inputData'],
-    ]);
-    expect((interactor as any).crossUseCaseFiles).toContainEqual(
-      'root/src/interface_adapter/usecase2/usecase2Controller.java'
-    );
-    expect((interactor as any).crossUseCaseFiles).not.toContainEqual(
-      'root/src/use_case/usecase1/usecase1InputData.java'
-    );
+    expect((interactor as any).crossUseCaseEdges.flat()).toEqual([]);
+    expect((interactor as any).crossUseCaseFiles.size).toBe(0);
 
     const fileMap = new Map<string, string>();
     fileMap.set(
@@ -1126,7 +1127,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         filePath: filePath,
         type: (interactor as any).resolveNode(filePath),
         layer: (interactor as any).resolveLayer(filePath),
-        status: filePath.includes('Controller') ? 'VIOLATION' : 'VALID',
+        status: 'VALID',
       });
     }
     const missingNodes1 = [
@@ -1169,7 +1170,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
     }
   });
 
-  it('Assigns the origin of cross use case edge as violation, but not the imported file when packaging by component.', async () => {
+  it('Does not flag a CA-valid import from another use case when packaging by component.', async () => {
     const interactor = new GraphVerificationInteractor(
       mockFileAccess,
       genericNeighbourAccess,
@@ -1215,15 +1216,8 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
     );
 
     await (interactor as any).verifyOutNeighbours();
-    expect((interactor as any).crossUseCaseEdges).toContainEqual([
-      ['controller', 'inputData'],
-    ]);
-    expect((interactor as any).crossUseCaseFiles).toContainEqual(
-      'root/src/features/feature2/usecase2/interface_adapter/usecase2Controller.java'
-    );
-    expect((interactor as any).crossUseCaseFiles).not.toContainEqual(
-      'root/src/features/feature1/usecase1/use_case/usecase1InputData.java'
-    );
+    expect((interactor as any).crossUseCaseEdges.flat()).toEqual([]);
+    expect((interactor as any).crossUseCaseFiles.size).toBe(0);
 
     const fileMap = new Map<string, string>();
     fileMap.set(
@@ -1243,7 +1237,7 @@ describe('Ensures developOutNeighbours maps the files to all of the use cases th
         filePath: filePath,
         type: (interactor as any).resolveNode(filePath),
         layer: (interactor as any).resolveLayer(filePath),
-        status: filePath.includes('Controller') ? 'VIOLATION' : 'VALID',
+        status: 'VALID',
       });
     }
     const missingNodes1 = [
@@ -2399,7 +2393,7 @@ describe('Files belong to a use case by their folder, not by the rest of their p
     expect((interactor as any).crossUseCaseFiles.size).toBe(0);
   });
 
-  it("still flags a controller that imports another use case's file", async () => {
+  it("allows a controller to import another use case's file when the Dependency Rule allows it", async () => {
     const interactor = await verify(
       ['login', 'logout'],
       [
@@ -2413,10 +2407,7 @@ describe('Files belong to a use case by their folder, not by the rest of their p
       }
     );
 
-    expect(interactor.getCrossUseCaseEdges()).toEqual([
-      [],
-      [['controller', 'inputData']],
-    ]);
+    expect(interactor.getCrossUseCaseEdges()).toEqual([[], []]);
   });
 
   it('assigns files to their use case when a folder above the project is named features', async () => {

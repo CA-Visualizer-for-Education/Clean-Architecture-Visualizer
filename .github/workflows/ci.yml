@@ -44,6 +44,42 @@ jobs:
       - name: Run type check
         run: npm run type-check
 
+  vscode-extension:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup-node-env
+        with:
+          working-directory: ./clean-architecture-visualizer
+
+      - uses: ./.github/actions/setup-node-env
+        with:
+          working-directory: ./vscode-extension
+
+      - name: Type check
+        run: npm run typecheck
+        working-directory: ./vscode-extension
+
+      - name: Unit tests
+        run: npm test
+        working-directory: ./vscode-extension
+
+      - name: Build the CAVE website (bundled for "CAVE: Start Website")
+        run: npm run build_frontend
+        working-directory: ./clean-architecture-visualizer
+
+      - name: Package .vsix
+        run: npm run package
+        working-directory: ./vscode-extension
+
+      - name: Upload .vsix
+        uses: actions/upload-artifact@v4
+        with:
+          name: cave-vscode-vsix
+          path: vscode-extension/*.vsix
+
   frontend-validation:
     runs-on: ubuntu-latest
     steps:

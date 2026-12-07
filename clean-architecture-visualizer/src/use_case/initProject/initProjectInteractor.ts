@@ -3,6 +3,7 @@ import type { FileAccessInterface } from '../../data_access/fileAccessInterface.
 import type { InitProjectInputBoundary } from './initProjectInputBoundary.js';
 import type { InitProjectInputData } from './initProjectInputData.js';
 import { InitProjectOutputData } from './initProjectOutputData.js';
+import { checkProjectFolderIsEmpty } from './project-folder-check.js';
 
 export class InitProjectInteractor implements InitProjectInputBoundary {
   private readonly fileAccess: FileAccessInterface;
@@ -26,11 +27,17 @@ export class InitProjectInteractor implements InitProjectInputBoundary {
         );
       }
 
-      let currPath = await this.fileAccess.getCurrentPath();
-      currPath = path.join(currPath, 'src');
-      const res = await this.fileAccess.exists(currPath);
-      if (!res) {
-        throw new Error('You need to create the src directory first.');
+      const projectPath = await this.fileAccess.getCurrentPath();
+      const notEmpty = await checkProjectFolderIsEmpty(
+        this.fileAccess,
+        projectPath
+      );
+      if (notEmpty) throw new Error(notEmpty);
+
+      // Create the src directory if it does not exist.
+      const currPath = path.join(projectPath, 'src');
+      if (!(await this.fileAccess.exists(currPath))) {
+        await this.fileAccess.createDirectory(currPath);
       }
 
       // 0. If main or test already exist, there is a chance the project has already been initialized
@@ -70,7 +77,9 @@ export class InitProjectInteractor implements InitProjectInputBoundary {
 
       this.outputData.setOutputData(true);
     } catch (error) {
-      console.error('Initialization failed:', error);
+      this.outputData.setError(
+        error instanceof Error ? error.message : String(error)
+      );
       this.outputData.setOutputData(false);
     }
   }

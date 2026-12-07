@@ -5,6 +5,7 @@ import type { SessionDbAccessInterface } from '../../data_access/sessionDBAccess
 import { UseCaseGraph } from '../../entity/useCaseGraph.js';
 import type { CleanLayer } from '../../types/clean-layer.js';
 import type { CleanNode } from '../../types/cleanNode.js';
+import type { ProjectLayout } from '../../types/project-layout.js';
 import type { RelationshipType } from '../../types/relationship.js';
 import type {
   EdgeStorage,
@@ -58,6 +59,10 @@ export class GraphVerificationInteractor
   // The node of files <File Name, Node>
   private readonly externalNodes: Record<string, CleanNode> = {};
 
+  private layout: ProjectLayout | undefined;
+  // byUseCase only: <use case name, <file name, file path>>
+  private readonly useCaseFiles = new Map<string, Map<string, string>>();
+
   private crossUseCaseEdges: [CleanNode, CleanNode][][] = [];
   private crossUseCaseFiles = new Set<string>();
   private outputData: GraphVerificationOutputData;
@@ -97,6 +102,24 @@ export class GraphVerificationInteractor
    * values being their respective file paths.
    */
   private async buildFilePaths(): Promise<void> {
+    this.layout = await this.fileAccess.detectLayout?.();
+    if (this.layout?.kind === 'byUseCase') {
+      // Membership comes from the use case's folder; shared code is every
+      // other top-level folder except app/.
+      for (const useCase of this.layout.useCases) {
+        const files = new Map<string, string>();
+        await this.fileAccess.getFilePathsIn(useCase.dir, files);
+        this.useCaseFiles.set(useCase.name, files);
+        for (const [name, filePath] of files) {
+          this.internalFilePaths.set(name, filePath);
+        }
+      }
+      for (const dir of this.layout.externalDirs) {
+        await this.fileAccess.getFilePathsIn(dir, this.externalFilePaths);
+      }
+      return;
+    }
+
     // Must now account for packaging by module -- if features exists, packaging by module
     const currPath = process.cwd();
     if (await this.fileAccess.bfsFindDir(currPath, this.featuresDirectory)) {
@@ -125,6 +148,16 @@ export class GraphVerificationInteractor
    * Create a UseCaseGraph for each use case, and assign files to that use case.
    */
   private async buildUseCaseGraphs(): Promise<void> {
+    if (this.layout?.kind === 'byUseCase') {
+      for (const [name, files] of this.useCaseFiles) {
+        const graph = new UseCaseGraph(name);
+        for (const [fileName, filePath] of files) {
+          graph.addFile(fileName, filePath);
+        }
+        this.useCaseGraphList.push(graph);
+      }
+      return;
+    }
     const useCases = await this.fileAccess.getUseCases();
     for (const useCase of useCases) {
       const graph = new UseCaseGraph(useCase);
@@ -148,10 +181,6 @@ export class GraphVerificationInteractor
    *   3. they are connected (through other external files) to a file from 1 or 2.
    */
   private async developOutNeighbours(): Promise<void> {
-    const externalFileNames = [...this.externalFilePaths.keys()].map((name) =>
-      (name.split('.').at(0) ?? '').toLowerCase()
-    );
-
     // Maps external files to the names of the use case graphs they belong to
     const externalFilesToUseCaseGraphs = new Map<string, Set<string>>();
     // Map external file paths to their representative (default is themselves)
@@ -170,10 +199,6 @@ export class GraphVerificationInteractor
     let useCaseIndex = 0;
     for (const graph of this.useCaseGraphList) {
       this.crossUseCaseEdges.push([]);
-      // Get a list of formatted file names in this use case (lowercased for case-insensitive matching).
-      const useCaseFiles = [...graph.getFiles().keys()].map((name) =>
-        (name.split('.').at(0) ?? '').toLowerCase()
-      );
       // We use a shallow copy to prevent looking at external files that import external files
       // We only want to look at internal files that import external files
       // Consider removing this if it doesn't affect the overall outcome
@@ -188,41 +213,19 @@ export class GraphVerificationInteractor
           if (!target) continue;
           const toNode = target.node;
 
-          // Compare on the matched file's name rather than re-parsing the import string,
-          // which may be a relative path ('../foo.js') or a Java package path (a.b.Foo).
-          const importFileNameLower = target.fileName
-            .replace(/\.[^.]+$/, '')
-            .toLowerCase();
-
-          // A presenter may update any use case's view model, for example to
-          // switch screens, since both are in the interface adapters layer.
-          const targetIsShared =
-            (fromNode === 'presenter' && toNode === 'viewModel') ||
-            !this.belongsToOtherUseCase(target.filePath, graph.getName());
-
-          //Check if the imported file is an external file path
-          if (
-            !targetIsShared &&
-            !useCaseFiles.includes(importFileNameLower) &&
-            !externalFileNames.includes(importFileNameLower)
-          ) {
-            this.crossUseCaseEdges[useCaseIndex].push([fromNode, toNode]);
-            this.crossUseCaseFiles.add(filePath);
-          } else {
-            graph.setNodeNeighbour(fromNode, toNode);
-            graph.setEdgeType(fromNode, toNode, importPath.relationshipType);
-            // If the resolved target is an external file, assign it to this use case.
-            // This uses the resolved target rather than the raw import string, so it
-            // works for relative paths and Java package imports as well as exact names.
-            if (
-              this.externalFilePaths.get(target.fileName) === target.filePath
-            ) {
-              graph.addFile(target.fileName, target.filePath);
-              // Adds the use case graph name to the set of use case graphs that the external file belongs to
-              externalFilesToUseCaseGraphs
-                .get(target.filePath)
-                ?.add(graph.getName());
-            }
+          // An import from another use case is allowed: it is checked against the
+          // Dependency Rule like any other edge, not flagged for crossing use cases.
+          graph.setNodeNeighbour(fromNode, toNode);
+          graph.setEdgeType(fromNode, toNode, importPath.relationshipType);
+          // If the resolved target is an external file, assign it to this use case.
+          // This uses the resolved target rather than the raw import string, so it
+          // works for relative paths and Java package imports as well as exact names.
+          if (this.externalFilePaths.get(target.fileName) === target.filePath) {
+            graph.addFile(target.fileName, target.filePath);
+            // Adds the use case graph name to the set of use case graphs that the external file belongs to
+            externalFilesToUseCaseGraphs
+              .get(target.filePath)
+              ?.add(graph.getName());
           }
         }
       }
@@ -817,16 +820,6 @@ export class GraphVerificationInteractor
   }
   getCrossUseCaseEdges(): [CleanNode, CleanNode][][] {
     return structuredClone(this.crossUseCaseEdges);
-  }
-
-  private belongsToOtherUseCase(
-    filePath: string,
-    currentName: string
-  ): boolean {
-    return this.useCaseGraphList.some(
-      (g) =>
-        g.getName() !== currentName && this.isInUseCase(filePath, g.getName())
-    );
   }
 
   /**

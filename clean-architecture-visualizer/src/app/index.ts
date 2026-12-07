@@ -22,6 +22,36 @@ const app = new AppBuilder()
 
 program.version(packageJson.version);
 
+const JSON_OPTION_HELP =
+  'Print the result (created files or error) as JSON to stdout (used by the VSCode extension)';
+
+/**
+ * Run a command that creates files. Exits with code 1 on failure. With --json,
+ * stdout holds only the JSON result and progress logs go to stderr.
+ */
+async function runCreateCommand(
+  json: boolean,
+  run: () => Promise<{ ok: boolean }>
+): Promise<void> {
+  if (!json) {
+    const result = await run();
+    if (!result.ok) process.exitCode = 1;
+    return;
+  }
+  console.log = (...args: unknown[]) => console.error(...args);
+  let result: { ok: boolean };
+  try {
+    result = await run();
+  } catch (err) {
+    result = {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    } as { ok: boolean };
+  }
+  process.stdout.write(`${JSON.stringify(result)}\n`);
+  if (!result.ok) process.exitCode = 1;
+}
+
 program
   .command('start')
   .description('Start backend server and frontend dev server')
@@ -35,15 +65,32 @@ program
   .description(
     'Verify whether the use cases found in child directories adhere to Clean Architecture'
   )
-  .action(async () => {
-    await app.runCliGraphVerification();
+  .option(
+    '--json',
+    'Print a machine-readable violation report to stdout',
+    false
+  )
+  .action(async (options) => {
+    if (!options.json) {
+      await app.runCliGraphVerification();
+      return;
+    }
+    
+    console.log = (...args: unknown[]) => console.error(...args);
+    try {
+      const report = await app.runJsonVerification();
+      process.stdout.write(`${JSON.stringify(report)}\n`);
+    } catch (err) {
+      console.error(err instanceof Error ? (err.stack ?? err.message) : err);
+      process.exitCode = 1;
+    }
   });
 
 program
   .command('init [language]')
   .description('Create the template for a new CSC207 project')
   .action(async (language: string = 'java') => {
-    await app.runInitProject(language);
+    if (!(await app.runInitProject(language))) process.exitCode = 1;
   });
 
 program
@@ -52,28 +99,40 @@ program
     'Create the template for a new CSC207 project, packaged by module.'
   )
   .action(async (language: string = 'java') => {
-    await app.runInitModuleProject(language);
+    if (!(await app.runInitModuleProject(language))) process.exitCode = 1;
   });
 
 program
   .command('usecase <name>')
   .description('Create the template for a new use case')
-  .action(async (name: string) => {
-    await app.runCreateUseCase(name);
+  .option(
+    '--group <path>',
+    'Projects packaged by use case only: the folder to create the use case in, relative to the source root (e.g. account)',
+    ''
+  )
+  .option('--json', JSON_OPTION_HELP, false)
+  .action(async (name: string, options) => {
+    await runCreateCommand(options.json, () =>
+      app.runCreateUseCase(name, options.group)
+    );
   });
 
 program
   .command('module_usecase <feature> <usecase>')
   .description('Add a new use case to a specified feature.')
-  .action(async (feature: string, usecase: string) => {
-    await app.runCreateModuleUseCase(feature, usecase);
+  .option('--json', JSON_OPTION_HELP, false)
+  .action(async (feature: string, usecase: string, options) => {
+    await runCreateCommand(options.json, () =>
+      app.runCreateModuleUseCase(feature, usecase)
+    );
   });
 
 program
   .command('feature <feature>')
   .description('Add a new feature to the directory of features.')
-  .action(async (feature: string) => {
-    await app.runCreateFeature(feature);
+  .option('--json', JSON_OPTION_HELP, false)
+  .action(async (feature: string, options) => {
+    await runCreateCommand(options.json, () => app.runCreateFeature(feature));
   });
 
 program

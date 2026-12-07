@@ -1,5 +1,6 @@
 import path from 'node:path';
 import type { FileAccessInterface } from '../../data_access/fileAccessInterface.js';
+import { checkProjectFolderIsEmpty } from '../initProject/project-folder-check.js';
 import type { InitModuleProjectInputBoundary } from './initModuleProjectInputBoundary.js';
 import type { InitModuleProjectInputData } from './initModuleProjectInputData.js';
 import { InitModuleProjectOutputData } from './initModuleProjectOutputData.js';
@@ -28,12 +29,17 @@ export class InitModuleProjectInteractor
         );
       }
 
-      let currPath = await this.fileAccess.getCurrentPath();
-      currPath = path.join(currPath, 'src');
+      const projectPath = await this.fileAccess.getCurrentPath();
+      const notEmpty = await checkProjectFolderIsEmpty(
+        this.fileAccess,
+        projectPath
+      );
+      if (notEmpty) throw new Error(notEmpty);
+
       // Create the src directory if it does not exist.
-      const res = await this.fileAccess.exists(currPath);
-      if (!res) {
-        throw new Error('You need to create the src directory first.');
+      const currPath = path.join(projectPath, 'src');
+      if (!(await this.fileAccess.exists(currPath))) {
+        await this.fileAccess.createDirectory(currPath);
       }
       // If main or test already exist, there is a chance the project has already been initialized
       if (
@@ -70,7 +76,9 @@ export class InitModuleProjectInteractor
 
       this.outputData.setOutputData(true);
     } catch (error) {
-      console.error('Initialization failed:', error);
+      this.outputData.setError(
+        error instanceof Error ? error.message : String(error)
+      );
       this.outputData.setOutputData(false);
     }
   }
